@@ -211,11 +211,9 @@ BODY_TARGETS = [
     ("male-young-maxmuscle-averageweight-idealproportions", 1.0),
     ("male-young-maxmuscle-averageweight-maxheight", 0.08),
     # torso: full chest, moderate lats / V-taper, natural waist
-    ("torso-muscle-pectoral-incr", 0.85),
+    ("torso-muscle-pectoral-incr", 0.35),
     ("torso-muscle-dorsi-incr", 0.5),
     ("torso-vshape-incr", 0.35),
-    ("measure-bust-circ-incr", 0.3),
-    ("torso-scale-depth-incr", 0.1),
     ("measure-hips-circ-decr", 0.15),
     ("stomach-tone-incr", 1.0),
     ("stomach-pregnant-decr", 0.4),
@@ -234,16 +232,16 @@ BODY_TARGETS = [
     ("l-lowerarm-fat-decr", 0.5),
     ("r-lowerarm-fat-decr", 0.5),
     # legs: quads, hamstrings, calves (lean)
-    ("l-upperleg-muscle-incr", 0.85),
-    ("r-upperleg-muscle-incr", 0.85),
-    ("measure-thigh-circ-incr", 0.15),
-    ("l-lowerleg-muscle-incr", 0.8),
-    ("r-lowerleg-muscle-incr", 0.8),
-    ("measure-calf-circ-incr", 0.15),
-    ("l-upperleg-fat-decr", 0.6),
-    ("r-upperleg-fat-decr", 0.6),
-    ("l-lowerleg-fat-decr", 0.5),
-    ("r-lowerleg-fat-decr", 0.5),
+    ("l-upperleg-muscle-incr", 1.0),
+    ("r-upperleg-muscle-incr", 1.0),
+    ("measure-thigh-circ-incr", 0.55),
+    ("l-lowerleg-muscle-incr", 1.0),
+    ("r-lowerleg-muscle-incr", 1.0),
+    ("measure-calf-circ-incr", 0.5),
+    ("l-upperleg-fat-decr", 0.8),
+    ("r-upperleg-fat-decr", 0.8),
+    ("l-lowerleg-fat-decr", 0.7),
+    ("r-lowerleg-fat-decr", 0.7),
 ]
 
 
@@ -594,7 +592,7 @@ def sculpt_definition(obj, lm):
     for s, sg in SIDES:
         x = lambda v: sg * v  # noqa: E731
         # --- chest
-        disp += bump(S(x(0.085), lm.z_nip + 0.035), T, (0.075, 0.055, 0.03), 0.006)      # pec mass
+        disp += bump(S(x(0.085), lm.z_nip + 0.035), T, (0.075, 0.055, 0.03), 0.003)      # pec mass
         disp += groove(S(x(0.025), lm.z_nip - 0.035), S(x(0.105), lm.z_nip - 0.045), 0.010, -0.004)
         disp += groove(S(x(0.105), lm.z_nip - 0.045), S(x(0.155), lm.z_nip + 0.005), 0.010, -0.0035)
         disp += groove(S(x(0.13), lm.z_sh - 0.02), S(x(0.155), lm.z_nip + 0.02), 0.010, -0.003)  # delto-pec
@@ -637,19 +635,25 @@ def sculpt_definition(obj, lm):
         tu = (lm.tail(th) - lm.head(th)).normalized()
         tf, to = perp(-Y, tu), perp(X * sg, tu)
         tax = frame(tu, tf)
-        disp += bump(lm.limb_surf(th, 0.5, tf), tax, (0.16, 0.04, 0.04), 0.004)            # rectus femoris
-        disp += bump(lm.limb_surf(th, 0.55, to + tf * 0.3), tax, (0.15, 0.04, 0.04), 0.005)  # vastus lat.
-        disp += bump(lm.limb_surf(th, 0.85, -to + tf), tax, (0.06, 0.035, 0.03), 0.006)    # teardrop (VMO)
+        disp += bump(lm.limb_surf(th, 0.5, tf), tax, (0.17, 0.045, 0.04), 0.007)           # rectus femoris
+        disp += bump(lm.limb_surf(th, 0.55, to + tf * 0.3), tax, (0.16, 0.05, 0.045), 0.009)  # vastus lateralis
+        disp += bump(lm.limb_surf(th, 0.82, -to + tf * 0.8), tax, (0.075, 0.045, 0.04), 0.011)  # teardrop (VMO)
+        disp += bump(lm.limb_surf(th, 0.35, -to), tax, (0.12, 0.045, 0.04), 0.005)          # adductors
+        disp += bump(lm.limb_surf(th, 0.5, -tf + to * 0.5), tax, (0.15, 0.04, 0.04), 0.007)  # biceps femoris
+        disp += bump(lm.limb_surf(th, 0.5, -tf - to * 0.5), tax, (0.15, 0.04, 0.04), 0.006)  # semitendinosus
         disp += groove(lm.limb_surf(th, 0.25, to + tf * 0.6), lm.limb_surf(th, 0.8, to + tf * 0.9),
-                       0.009, -0.003)
+                       0.009, -0.0045)                                                     # rectus / vastus lat.
         disp += groove(lm.limb_surf(th, 0.1, -to + tf * 0.4), lm.limb_surf(th, 0.75, -to + tf * 0.8),
-                       0.009, -0.0025)                                                     # sartorius line
+                       0.009, -0.0035)                                                     # sartorius line
+        disp += groove(lm.limb_surf(th, 0.3, -tf), lm.limb_surf(th, 0.85, -tf), 0.008, -0.003)  # hamstring split
         cu = (lm.tail(ca) - lm.head(ca)).normalized()
         cb, co_ = perp(Y, cu), perp(X * sg, cu)
         cax = frame(cu, cb)
-        disp += bump(lm.limb_surf(ca, 0.28, cb + co_ * 0.6), cax, (0.08, 0.03, 0.03), 0.005)  # gastroc lat
-        disp += bump(lm.limb_surf(ca, 0.3, cb - co_ * 0.6), cax, (0.09, 0.03, 0.03), 0.006)   # gastroc med
-        disp += bump(lm.limb_surf(ca, 0.3, -cb + co_ * 0.5), cax, (0.1, 0.02, 0.02), 0.003)   # tibialis
+        disp += bump(lm.limb_surf(ca, 0.27, cb + co_ * 0.6), cax, (0.085, 0.035, 0.035), 0.009)  # gastroc lat
+        disp += bump(lm.limb_surf(ca, 0.3, cb - co_ * 0.6), cax, (0.095, 0.038, 0.035), 0.011)   # gastroc med
+        disp += groove(lm.limb_surf(ca, 0.12, cb), lm.limb_surf(ca, 0.42, cb), 0.007, -0.003)    # gastroc split
+        disp += bump(lm.limb_surf(ca, 0.55, cb), cax, (0.09, 0.04, 0.03), 0.004)                 # soleus
+        disp += bump(lm.limb_surf(ca, 0.3, -cb + co_ * 0.5), cax, (0.11, 0.022, 0.022), 0.005)   # tibialis
     # midline
     disp += groove(S(0, lm.z_nip + 0.07), S(0, lm.z_xiph), 0.012, -0.003)                # sternum
     disp += groove(S(0, lm.z_xiph), S(0, lm.z_navel - 0.02), 0.008, -0.0035)              # linea alba
@@ -658,7 +662,7 @@ def sculpt_definition(obj, lm):
     disp += groove(S(0, lm.z_navel - 0.06, +1), S(0, lm.z_sh - 0.05, +1), 0.012, -0.004)  # spine
 
     # keep hands / face / feet untouched
-    disp *= DEFINITION * ((co[:, 2] > 0.35) & (np.abs(co[:, 0]) < 0.55))
+    disp *= DEFINITION * smoothstep(0.10, 0.16, co[:, 2]) * (np.abs(co[:, 0]) < 0.55)
     set_vert_co(obj, co + nrm * disp[:, None])
 
 
@@ -680,8 +684,8 @@ def paint_heat(obj, lm):
         ax = frame(u, perp(-Y, u))
         front, outer = perp(-Y, u), perp(X * sg, u)
         src += [
-            (lm.surf(sg * 0.075, lm.z_nip + 0.03), T, (0.125, 0.085, 0.09), 1.0),      # pec core
-            (lm.surf(sg * 0.085, lm.z_nip + 0.02), T, (0.15, 0.115, 0.10), 0.45),      # pec edge
+            (lm.surf(sg * 0.07, lm.z_nip + 0.05), T, (0.085, 0.05, 0.09), 1.0),       # upper pec (incline)
+            (lm.surf(sg * 0.08, lm.z_nip + 0.025), T, (0.13, 0.085, 0.10), 0.45),      # whole pec
             (lm.limb_surf(up, 0.08, front), T, (0.05, 0.06, 0.05), 1.0),                # front delt
             (lm.limb_surf(up, 0.15, outer), T, (0.06, 0.08, 0.06), 0.42),               # side delt
             (lm.limb_surf(up, 0.5, -front), ax, (0.12, 0.06, 0.06), 0.38),              # triceps
@@ -690,7 +694,7 @@ def paint_heat(obj, lm):
     for c, axes, semi, peak in src:
         R = np.array([list(a) for a in axes])
         q2 = ((((co - np.array(c)) @ R.T) / np.array(semi)) ** 2).sum(1)
-        w = np.maximum(w, peak * np.exp(-1.4 * q2))
+        w = np.maximum(w, peak * np.exp(-1.2 * q2 ** 1.6))       # flat-topped falloff
     w *= np.abs(co[:, 0]) < 0.5
     a = smoothstep(0.05, 0.28, w)[:, None]
     b = smoothstep(0.32, 0.88, w)[:, None]
@@ -815,7 +819,7 @@ def build_shorts(mh, bones, rig, mat):
     obj.data.materials.append(mat)
     assign_weights(obj, rig)
     d = obj.modifiers.new("Loose", 'DISPLACE')
-    d.strength, d.mid_level = 0.008, 0.0
+    d.strength, d.mid_level = 0.013, 0.0
     sub = obj.modifiers.new("Subdivision", 'SUBSURF')
     sub.levels = sub.render_levels = 2
     so = obj.modifiers.new("Thickness", 'SOLIDIFY')
