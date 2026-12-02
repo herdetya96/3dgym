@@ -19,12 +19,12 @@ Karakter manekin anatomi bergaya ilustrasi aplikasi fitness: incline dumbbell pr
 ## Anatomi
 
 - **Base mesh:** MakeHuman (CC0) dengan proporsi manusia yang benar. Tangan punya lima jari lengkap dengan ruas dan kuku, kaki punya jari kaki, dan topologinya quad bersih.
-- **Bentuk tubuh:** dibentuk dengan target MakeHuman menjadi pria muda **berotot** dengan proporsi atletis:
+- **Bentuk tubuh:** pria muda **berotot tapi proporsional**, seperti model fitness, bukan bodybuilder kartun. Dibentuk dengan target MakeHuman:
   - macro: male, max muscle, berat rata-rata, ideal proportions
-  - torso: pectoral, lats dan V-taper penuh, bahu lebih lebar, pinggang dan pinggul ramping, perut kencang
+  - torso: dada penuh, lats dan V-taper moderat, pinggang natural, perut kencang
   - lengan: deltoid, biceps/triceps dan forearm diperbesar, lemak dikurangi
   - kaki: quads, hamstring dan betis diperbesar, lemak dikurangi
-  - leher lebih tebal
+- **Proporsi** (diukur dari mesh, dalam satuan tinggi kepala): tinggi 1,79 m (7,7 kepala), lebar deltoid sekitar 2,75 kepala, pinggang sekitar 1,2 kepala, leher lebih kecil dari kepala.
 - **Definisi otot:** di-sculpt di atasnya lewat script, meliputi:
   - batas bawah dada, garis delto-pectoral dan klavikula
   - six-pack (linea alba dan tendinous lines), serratus, obliques dan V-line

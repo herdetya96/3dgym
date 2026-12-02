@@ -202,41 +202,48 @@ def skin_material():
 # MakeHuman base mesh
 # --------------------------------------------------------------------------
 BODY_TARGETS = [
-    # macro: young male, max muscle, average weight (mass) and ideal proportions
-    ("caucasian-male-young", 1 / 3), ("african-male-young", 1 / 3), ("asian-male-young", 1 / 3),
-    ("universal-male-young-maxmuscle-averageweight", 0.85),
-    ("universal-male-young-maxmuscle-minweight", 0.15),
+    # macro: young male, max muscle, average weight, ideal proportions
+    ("caucasian-male-young", 1 / 3),
+    ("african-male-young", 1 / 3),
+    ("asian-male-young", 1 / 3),
+    ("universal-male-young-maxmuscle-averageweight", 0.9),
+    ("universal-male-young-maxmuscle-minweight", 0.1),
     ("male-young-maxmuscle-averageweight-idealproportions", 1.0),
-    ("male-young-maxmuscle-averageweight-maxheight", 0.05),
-    # torso: big chest + lats, V-taper, tight waist
-    ("torso-muscle-pectoral-incr", 1.0),
-    ("torso-muscle-dorsi-incr", 0.85),
-    ("torso-vshape-incr", 1.0),
-    ("measure-shoulder-dist-incr", 0.35),
-    ("measure-bust-circ-incr", 0.5),
-    ("torso-scale-depth-incr", 0.15),
-    ("measure-waist-circ-decr", 0.55),
-    ("measure-hips-circ-decr", 0.35),
+    ("male-young-maxmuscle-averageweight-maxheight", 0.08),
+    # torso: full chest, moderate lats / V-taper, natural waist
+    ("torso-muscle-pectoral-incr", 0.85),
+    ("torso-muscle-dorsi-incr", 0.5),
+    ("torso-vshape-incr", 0.35),
+    ("measure-bust-circ-incr", 0.3),
+    ("torso-scale-depth-incr", 0.1),
+    ("measure-hips-circ-decr", 0.15),
     ("stomach-tone-incr", 1.0),
     ("stomach-pregnant-decr", 0.4),
-    ("buttocks-volume-decr", 0.1),
-    # neck / traps
-    ("measure-neck-circ-incr", 0.7),
-    ("neck-scale-horiz-incr", 0.3),
-    # arms: delts, biceps/triceps, forearms
-    ("l-upperarm-shoulder-muscle-incr", 1.0), ("r-upperarm-shoulder-muscle-incr", 1.0),
-    ("l-upperarm-muscle-incr", 1.0), ("r-upperarm-muscle-incr", 1.0),
-    ("measure-upperarm-circ-incr", 0.5),
-    ("l-lowerarm-muscle-incr", 0.9), ("r-lowerarm-muscle-incr", 0.9),
-    ("l-upperarm-fat-decr", 0.6), ("r-upperarm-fat-decr", 0.6),
-    ("l-lowerarm-fat-decr", 0.5), ("r-lowerarm-fat-decr", 0.5),
-    # legs: quads, hamstrings, calves
-    ("l-upperleg-muscle-incr", 1.0), ("r-upperleg-muscle-incr", 1.0),
-    ("measure-thigh-circ-incr", 0.4),
-    ("l-lowerleg-muscle-incr", 0.9), ("r-lowerleg-muscle-incr", 0.9),
-    ("measure-calf-circ-incr", 0.35),
-    ("l-upperleg-fat-decr", 0.6), ("r-upperleg-fat-decr", 0.6),
-    ("l-lowerleg-fat-decr", 0.5), ("r-lowerleg-fat-decr", 0.5),
+    # neck
+    ("measure-neck-circ-incr", 0.15),
+    # arms: delts, biceps/triceps, forearms (lean)
+    ("l-upperarm-shoulder-muscle-incr", 0.7),
+    ("r-upperarm-shoulder-muscle-incr", 0.7),
+    ("l-upperarm-muscle-incr", 0.85),
+    ("r-upperarm-muscle-incr", 0.85),
+    ("measure-upperarm-circ-incr", 0.2),
+    ("l-lowerarm-muscle-incr", 0.75),
+    ("r-lowerarm-muscle-incr", 0.75),
+    ("l-upperarm-fat-decr", 0.6),
+    ("r-upperarm-fat-decr", 0.6),
+    ("l-lowerarm-fat-decr", 0.5),
+    ("r-lowerarm-fat-decr", 0.5),
+    # legs: quads, hamstrings, calves (lean)
+    ("l-upperleg-muscle-incr", 0.85),
+    ("r-upperleg-muscle-incr", 0.85),
+    ("measure-thigh-circ-incr", 0.15),
+    ("l-lowerleg-muscle-incr", 0.8),
+    ("r-lowerleg-muscle-incr", 0.8),
+    ("measure-calf-circ-incr", 0.15),
+    ("l-upperleg-fat-decr", 0.6),
+    ("r-upperleg-fat-decr", 0.6),
+    ("l-lowerleg-fat-decr", 0.5),
+    ("r-lowerleg-fat-decr", 0.5),
 ]
 
 
