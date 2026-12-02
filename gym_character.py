@@ -2,40 +2,46 @@
 3D Gym Character - rigged anatomy mannequin (incline dumbbell press)
 =====================================================================
 
-Procedurally builds a stylised white anatomy mannequin, rigs it, and poses it
-on an adjustable incline bench doing a dumbbell press. The worked muscles
-(pecs, front delts, triceps) are highlighted with an orange/blue heat-map, in
-the style of a fitness-app exercise illustration.
+Builds an animation-ready, anatomically proportioned gym mannequin in Blender
+and poses it doing an incline dumbbell press. The worked muscles (pecs, front
+delts, triceps) get an orange/blue heat-map like a fitness-app illustration.
 
-Built to be animated:
-  * The body is sculpted in a neutral A-pose (the armature rest pose), so the
-    same character can be posed for any gym movement.
-  * Clean, symmetric all-quad topology (QuadriFlow) + Subdivision modifier.
-  * Armature "Rig" with named, consistently rolled deform bones
-    (hips, spine, chest, neck, head, shoulder/upper_arm/forearm/hand .L/.R,
-    thigh/shin/foot .L/.R) and automatic distance-based skin weights.
-  * Bone local axes: Y along the bone, Z points to the front of the body in
-    rest pose, so elbow/knee flexion is a rotation around local X.
-  * Dumbbells are parented to the hand bones, shoes to the foot bones.
-  * A 48-frame looping incline-press animation is keyed (frame 1 = bottom,
-    frame 25 = top). Press Space in Blender to play it.
+Anatomy
+  * Base body: MakeHuman base mesh (CC0, see assets/makehuman/LICENSE.ASSETS.md)
+    shaped with MakeHuman targets into a young, lean, muscular male
+    (+ pectoral / lat / V-taper / stomach-tone targets).
+  * Extra muscle definition is sculpted on top (pec borders, six-pack, serratus,
+    deltoid heads, biceps/triceps, forearm, quads, calves) as a displacement
+    pass, so the topology stays the clean MakeHuman quad layout.
+
+Rig  (object "Rig")
+  * 53 deform bones (game-engine/UE-style names): pelvis, spine_01..03,
+    neck_01, head, clavicle/upperarm/lowerarm/hand, thumb/index/middle/ring/
+    pinky _01.._03, thigh/calf/foot/ball  (_l / _r).  MakeHuman skin weights.
+  * IK controls: ik_hand_l/r + pole_elbow_l/r, ik_foot_l/r + pole_knee_l/r.
+    Custom properties on the Rig object switch IK<->FK per limb
+    (ik_arm_l, ik_arm_r, ik_leg_l, ik_leg_r).
+  * Bone collections: Controls, Torso, Arms, Fingers, Legs, Deform.
+  * Animation "InclinePress": 48-frame loop keyed on the IK controls
+    (frame 1 = bottom, frame 25 = lockout). Fingers are posed around the handle.
 
 Usage
-  Inside Blender:  Scripting workspace -> open this file -> Run Script
-  Command line:    blender --background --python gym_character.py -- --save --render
-  (pip "bpy"):     python gym_character.py --save --render
+  Blender:      Scripting workspace -> open this file -> Run Script
+  CLI:          blender --background --python gym_character.py -- --save --render
+  pip "bpy":    python gym_character.py --save --render
 
   --save            write gym_character.blend next to this script
   --render          render renders/incline_press_<view>_f<frame>.png (Cycles)
-  --fbx             export gym_character.fbx (mesh + rig + animation)
-  --view NAME       hero | front | side | chest | rest | restback | hand
+  --fbx             export gym_character.fbx (mesh + rig + baked animation)
+  --view NAME       hero | front | side | chest | grip | afront | aside | aback | ahand
   --frame N         frame to render (default 1)
   --samples N       Cycles samples (default 96)
   --res WxH         resolution (default 1600x1300)
-  --no-pose         leave the character in its A-pose rest pose
-  --fast            skip QuadriFlow retopology (quick previews)
+  --no-pose         keep the character in its rest pose
 """
 
+import gzip
+import json
 import math
 import os
 import sys
@@ -43,7 +49,7 @@ import sys
 import bpy
 import bmesh
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 # --------------------------------------------------------------------------
 # Arguments / paths
@@ -59,7 +65,6 @@ DO_RENDER = "--render" in argv
 DO_SAVE = "--save" in argv
 DO_FBX = "--fbx" in argv
 DO_POSE = "--no-pose" not in argv
-FAST = "--fast" in argv            # skip QuadriFlow (quick previews)
 SAMPLES = int(_arg("--samples", 96))
 RES = [int(v) for v in _arg("--res", "1600x1300").split("x")]
 CAM_VIEW = _arg("--view", "hero")
@@ -71,12 +76,17 @@ try:
         raise NameError
 except NameError:
     BASE_DIR = bpy.path.abspath("//") or os.getcwd()
+ASSETS = os.path.join(BASE_DIR, "assets", "makehuman")
+
+V = Vector
+X, Y, Z = V((1, 0, 0)), V((0, 1, 0)), V((0, 0, 1))
+SIDES = (("l", 1), ("r", -1))
+SOLE = 0.028          # shoe sole thickness: the bare feet stand this high
+DEFINITION = 1.8      # muscle-definition strength multiplier
 
 # --------------------------------------------------------------------------
 # Math helpers
 # --------------------------------------------------------------------------
-V = Vector
-X, Y, Z = V((1, 0, 0)), V((0, 1, 0)), V((0, 0, 1))
 
 
 def frame(u, hint):
@@ -87,7 +97,7 @@ def frame(u, hint):
 
 
 def frame_mat(u, hint):
-    return Matrix(frame(u, hint)).transposed()   # columns = axes
+    return Matrix(frame(u, hint)).transposed()
 
 
 def axes_mat(a, b, c):
@@ -100,13 +110,16 @@ def perp(v, axis):
 
 
 def two_bone_ik(root, target, a, b, pole):
-    """Elbow/knee position for a 2-segment chain (lengths a, b)."""
     d_vec = target - root
     d = min(d_vec.length, a + b - 1e-4)
     dir_ = d_vec.normalized()
-    cos_a = (a * a + d * d - b * b) / (2 * a * d)
-    sin_a = math.sqrt(max(0.0, 1 - cos_a * cos_a))
-    return root + a * (cos_a * dir_ + sin_a * perp(pole, dir_))
+    cos_a = max(-1.0, min(1.0, (a * a + d * d - b * b) / (2 * a * d)))
+    return root + a * (cos_a * dir_ + math.sqrt(1 - cos_a * cos_a) * perp(pole, dir_))
+
+
+def smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0, 1)
+    return t * t * (3 - 2 * t)
 
 
 # --------------------------------------------------------------------------
@@ -116,22 +129,22 @@ def clear_scene():
     if bpy.context.object and bpy.context.object.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     for coll in (bpy.data.objects, bpy.data.meshes, bpy.data.materials,
-                 bpy.data.metaballs, bpy.data.armatures, bpy.data.cameras,
-                 bpy.data.lights, bpy.data.curves, bpy.data.actions):
+                 bpy.data.armatures, bpy.data.cameras, bpy.data.lights,
+                 bpy.data.curves, bpy.data.actions):
         for item in list(coll):
             coll.remove(item)
     for c in list(bpy.data.collections):
         bpy.data.collections.remove(c)
 
 
-def new_collection(name):
+def new_collection(name, parent=None):
     c = bpy.data.collections.new(name)
-    bpy.context.scene.collection.children.link(c)
+    (parent or bpy.context.scene.collection).children.link(c)
     return c
 
 
 def link(obj, coll):
-    for c in obj.users_collection:
+    for c in list(obj.users_collection):
         c.objects.unlink(obj)
     coll.objects.link(obj)
     return obj
@@ -139,11 +152,20 @@ def link(obj, coll):
 
 def set_active(obj):
     for o in bpy.context.scene.objects:
-        if o is not None:
-            o.select_set(False)
-    bpy.context.view_layer.update()
+        o.select_set(False)
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
+
+
+def vert_co(obj):
+    co = np.empty(len(obj.data.vertices) * 3)
+    obj.data.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3)
+
+
+def set_vert_co(obj, co):
+    obj.data.vertices.foreach_set("co", np.asarray(co, dtype=np.float64).ravel())
+    obj.data.update()
 
 
 # --------------------------------------------------------------------------
@@ -177,382 +199,479 @@ def skin_material():
 
 
 # --------------------------------------------------------------------------
-# Metaball sculpting
+# MakeHuman base mesh
 # --------------------------------------------------------------------------
-def _surface_factor(stiff, thresh=0.6):
-    # Blender ball field = s * (1 - d^2/r^2)^3, surface where field == thresh
-    return math.sqrt(1.0 - (thresh / stiff) ** (1.0 / 3.0))
+BODY_TARGETS = [
+    ("caucasian-male-young", 1 / 3), ("african-male-young", 1 / 3), ("asian-male-young", 1 / 3),
+    ("universal-male-young-maxmuscle-averageweight", 0.6),
+    ("universal-male-young-maxmuscle-minweight", 0.4),
+    ("male-young-maxmuscle-averageweight-idealproportions", 0.6),
+    ("male-young-maxmuscle-minweight-idealproportions", 0.4),
+    ("male-young-maxmuscle-averageweight-maxheight", 0.03),
+    ("torso-muscle-pectoral-incr", 0.7),
+    ("torso-muscle-dorsi-incr", 0.6),
+    ("torso-vshape-incr", 0.6),
+    ("torso-scale-horiz-incr", 0.15),
+    ("stomach-tone-incr", 0.8),
+    ("stomach-pregnant-decr", 0.3),
+    ("neck-scale-horiz-incr", 0.35),
+    ("hip-scale-horiz-decr", 0.2),
+    ("buttocks-volume-decr", 0.15),
+]
 
 
-class Sculpt:
-    """Metaball primitives specified by their *visible* surface size (metres)."""
+class MakeHuman:
+    """Loads base.obj, applies targets, converts to Blender metres (Z up, -Y front)."""
 
-    def __init__(self, name, resolution=0.005):
-        self.mb = bpy.data.metaballs.new(name + "MB")
-        self.mb.resolution = resolution
-        self.mb.render_resolution = resolution
-        self.mb.threshold = 0.6
-        self.obj = bpy.data.objects.new(name + "MB", self.mb)
-        bpy.context.scene.collection.objects.link(self.obj)
+    def __init__(self, targets=BODY_TARGETS):
+        verts, self.uv, self.groups = [], [], {}
+        cur = None
+        with open(os.path.join(ASSETS, "base.obj")) as fh:
+            for line in fh:
+                if line.startswith("v "):
+                    verts.append(line.split()[1:4])
+                elif line.startswith("vt "):
+                    self.uv.append([float(x) for x in line.split()[1:3]])
+                elif line.startswith("g "):
+                    cur = line.split()[1]
+                elif line.startswith("f "):
+                    f = [tuple(int(i) - 1 for i in p.split("/")) for p in line.split()[1:]]
+                    self.groups.setdefault(cur, []).append(f)
+        co = np.array(verts, dtype=np.float64)
+        for name, w in targets:
+            co += w * self._target(name, len(co))
+        self.co = np.stack([co[:, 0], -co[:, 2], co[:, 1]], 1) * 0.1
+        body = self.group_verts("body")
+        self.co[:, 2] += SOLE - self.co[body, 2].min()
 
-    def ellipsoid(self, c, axes, semi, s=8.0, neg=False):
-        k = _surface_factor(s)
-        m = max(semi)
-        e = self.mb.elements.new(type='ELLIPSOID')
-        e.co, e.radius, e.stiffness = c, m / k, s
-        e.size_x, e.size_y, e.size_z = semi[0] / m, semi[1] / m, semi[2] / m
-        e.rotation = axes_mat(*axes).to_quaternion()
-        e.use_negative = neg
-        return e
+    @staticmethod
+    def _target(name, n):
+        d = np.zeros((n, 3))
+        with gzip.open(os.path.join(ASSETS, "targets", name + ".target.gz"), "rt") as fh:
+            for line in fh:
+                p = line.split()
+                if len(p) == 4 and not line.startswith("#"):
+                    d[int(p[0])] += [float(x) for x in p[1:]]
+        return d
 
-    def ball(self, c, R, s=8.0, neg=False):
-        e = self.mb.elements.new(type='BALL')
-        e.co, e.radius, e.stiffness, e.use_negative = c, R / _surface_factor(s), s, neg
-        return e
+    def group_verts(self, name):
+        return sorted({v for f in self.groups[name] for v, *_ in f})
 
-    def capsule(self, a, b, R, s=8.0, neg=False):
-        e = self.mb.elements.new(type='CAPSULE')
-        d = b - a
-        e.co, e.radius, e.stiffness = (a + b) / 2, R / _surface_factor(s), s
-        e.size_x = max(d.length / 2, 1e-4)
-        e.rotation = X.rotation_difference(d.normalized())
-        e.use_negative = neg
-        return e
+    def joint(self, name):
+        return V(self.co[self.group_verts(name)].mean(0))
 
-    def limb(self, a, b, r0, r1, s=8.0, n=None):
-        """Tapered limb as a chain of short capsules."""
-        n = n or max(2, int((b - a).length / 0.05))
-        for i in range(n):
-            t0, t1 = i / n, (i + 1) / n
-            self.capsule(a.lerp(b, t0), a.lerp(b, t1), r0 + (r1 - r0) * (t0 + t1) / 2, s)
-
-    def chain(self, pts, r0, r1, s=9.0):
-        n = len(pts) - 1
-        for i in range(n):
-            self.capsule(pts[i], pts[i + 1], r0 + (r1 - r0) * (i + 0.5) / n, s)
-
-    def to_mesh(self, name):
-        dg = bpy.context.evaluated_depsgraph_get()
-        me = bpy.data.meshes.new_from_object(self.obj.evaluated_get(dg))
-        me.name = name
-        bpy.data.objects.remove(self.obj)
+    def mesh_object(self, name, groups, face_filter=None):
+        faces = [f for g in groups for f in self.groups[g]]
+        if face_filter is not None:
+            faces = [f for f in faces if face_filter(self.co[[v for v, *_ in f]].mean(0))]
+        used = sorted({v for f in faces for v, *_ in f})
+        remap = {v: i for i, v in enumerate(used)}
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(self.co[used].tolist(), [], [[remap[v] for v, *_ in f] for f in faces])
+        uvl = me.uv_layers.new(name="UVMap")
+        loop_uv = [self.uv[t] for f in faces for _, t in f]
+        uvl.data.foreach_set("uv", np.array(loop_uv, dtype=np.float32).ravel())
+        for p in me.polygons:
+            p.use_smooth = True
         obj = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(obj)
+        obj["mh_index"] = used          # original MakeHuman vertex indices
         return obj
 
 
-def retopo(obj, faces, symmetry=True, voxel=0.004):
-    """Metaball mesh -> manifold voxel mesh -> symmetric all-quad topology (QuadriFlow)."""
-    set_active(obj)
-    obj.data.remesh_voxel_size = voxel          # guarantees a closed manifold input
-    obj.data.use_remesh_preserve_volume = True
-    bpy.ops.object.voxel_remesh()
-    # QuadriFlow rejects edges shorter than 0.1 mm: work at 10x scale.
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    bm.transform(Matrix.Scale(10, 4))
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=2e-4)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(obj.data)
-    bm.free()
-    res = {'CANCELLED'}
-    for sym in ((True, False) if symmetry else (False,)) if not FAST else ():
-        res = bpy.ops.object.quadriflow_remesh(
-            target_faces=faces, use_mesh_symmetry=sym, use_preserve_sharp=False,
-            use_preserve_boundary=False, smooth_normals=False, seed=3)
-        if 'FINISHED' in res:
-            break
-    if 'FINISHED' not in res:
-        print("QuadriFlow failed for", obj.name, "- keeping voxel topology")
-    obj.data.transform(Matrix.Scale(0.1, 4))
-    for p in obj.data.polygons:
-        p.use_smooth = True
-    print("retopo:", obj.name, len(obj.data.polygons), "faces")
-    return obj
+# --------------------------------------------------------------------------
+# Skeleton (MakeHuman game-engine rig)
+# --------------------------------------------------------------------------
+def load_rig_spec(mh):
+    spec = json.load(open(os.path.join(ASSETS, "rig.game_engine.json")))
+    bones = {}
+
+    def pos(p):
+        if p["strategy"] == "CUBE":
+            return mh.joint(p["cube_name"])
+        return V(mh.co[p["vertex_indices"]].mean(0))
+
+    for name, b in spec.items():
+        bones[name] = dict(head=pos(b["head"]), tail=pos(b["tail"]), roll=b["roll"],
+                           parent=b["parent"] or None, connect=b["use_connect"])
+    # order parents first
+    order, seen = [], set()
+
+    def visit(n):
+        if n in seen:
+            return
+        p = bones[n]["parent"]
+        if p:
+            visit(p)
+        seen.add(n)
+        order.append(n)
+
+    for n in bones:
+        visit(n)
+    return bones, order
+
+
+def limb_side(name):
+    return name[-1] if name[-2:] in ("_l", "_r") else None
+
+
+def bone_group(name):
+    if any(name.startswith(k) for k in ("thumb", "index", "middle", "ring", "pinky")):
+        return "Fingers"
+    if any(name.startswith(k) for k in ("clavicle", "upperarm", "lowerarm", "hand")):
+        return "Arms"
+    if any(name.startswith(k) for k in ("thigh", "calf", "foot", "ball")):
+        return "Legs"
+    return "Torso"
+
+
+def make_widgets(coll):
+    def mesh_obj(name, verts, edges):
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(verts, edges, [])
+        o = bpy.data.objects.new(name, me)
+        coll.objects.link(o)
+        return o
+
+    n = 32
+    circ = [(math.cos(2 * math.pi * i / n), 0.0, math.sin(2 * math.pi * i / n)) for i in range(n)]
+    ring = mesh_obj("WGT_ring", circ, [(i, (i + 1) % n) for i in range(n)])
+    sv = []
+    se = []
+    for ax in range(3):
+        base = len(sv)
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            p = [0.0, 0.0, 0.0]
+            p[(ax + 1) % 3], p[(ax + 2) % 3] = math.cos(a), math.sin(a)
+            sv.append(tuple(p))
+            se.append((base + i, base + (i + 1) % n))
+    sphere = mesh_obj("WGT_sphere", sv, se)
+    b = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
+         (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    cube = mesh_obj("WGT_cube", b, [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                                     (0, 4), (1, 5), (2, 6), (3, 7)])
+    coll.hide_viewport = True
+    coll.hide_render = True
+    return dict(ring=ring, sphere=sphere, cube=cube)
+
+
+def build_rig(bones, order, widgets):
+    arm = bpy.data.armatures.new("Rig")
+    arm.display_type = 'OCTAHEDRAL'
+    rig = bpy.data.objects.new("Rig", arm)
+    bpy.context.scene.collection.objects.link(rig)
+    set_active(rig)
+    bpy.ops.object.mode_set(mode='EDIT')
+    eb = {}
+    for name in order:
+        b = bones[name]
+        e = arm.edit_bones.new(name)
+        e.head, e.tail, e.roll = b["head"], b["tail"], b["roll"]
+        if b["parent"]:
+            e.parent = eb[b["parent"]]
+            e.use_connect = b["connect"]
+        e.use_deform = name != "Root"
+        eb[name] = e
+
+    # --- IK controls (non-deforming, children of Root)
+    def ctrl(name, src=None, head=None, tail=None):
+        e = arm.edit_bones.new(name)
+        if src:
+            e.head, e.tail, e.roll = eb[src].head, eb[src].tail, eb[src].roll
+        else:
+            e.head, e.tail = head, tail
+        e.parent = eb["Root"]
+        e.use_deform = False
+        return e
+
+    for s, sg in SIDES:
+        ctrl("ik_hand_" + s, "hand_" + s)
+        el = eb["lowerarm_" + s].head
+        ctrl("pole_elbow_" + s, head=el + Y * 0.35, tail=el + Y * 0.40)
+        ctrl("ik_foot_" + s, "foot_" + s)
+        kn = eb["calf_" + s].head
+        ctrl("pole_knee_" + s, head=kn - Y * 0.45, tail=kn - Y * 0.50)
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+    # --- bone collections
+    colls = {n: arm.collections.new(n) for n in ("Controls", "Torso", "Arms", "Fingers", "Legs")}
+    for b in arm.bones:
+        if b.name.startswith(("ik_", "pole_")) or b.name == "Root":
+            colls["Controls"].assign(b)
+        else:
+            colls[bone_group(b.name)].assign(b)
+
+    for pb in rig.pose.bones:
+        pb.rotation_mode = 'QUATERNION'
+        if pb.name.startswith("ik_"):
+            pb.custom_shape = widgets["ring"]
+            pb.custom_shape_scale_xyz = (1.6, 1.6, 1.6)
+            pb.use_custom_shape_bone_size = True
+        elif pb.name.startswith("pole_"):
+            pb.custom_shape = widgets["sphere"]
+            pb.custom_shape_scale_xyz = (0.5, 0.5, 0.5)
+            pb.rotation_mode = 'XYZ'
+        elif pb.name == "Root":
+            pb.custom_shape = widgets["ring"]
+            pb.custom_shape_scale_xyz = (0.8, 0.8, 0.8)
+
+    # --- IK constraints with IK/FK switch properties
+    def driven_influence(con, prop):
+        fc = con.driver_add("influence")
+        drv = fc.driver
+        drv.type = 'AVERAGE'
+        var = drv.variables.new()
+        var.name = "ik"
+        var.type = 'SINGLE_PROP'
+        var.targets[0].id = rig
+        var.targets[0].data_path = '["%s"]' % prop
+
+    for s, sg in SIDES:
+        for limb, lower, end, ik, pole in (("arm", "lowerarm_", "hand_", "ik_hand_", "pole_elbow_"),
+                                            ("leg", "calf_", "foot_", "ik_foot_", "pole_knee_")):
+            prop = "ik_%s_%s" % (limb, s)
+            rig[prop] = 1.0
+            rig.id_properties_ui(prop).update(min=0.0, max=1.0, description="IK (1) / FK (0)")
+            c = rig.pose.bones[lower + s].constraints.new('IK')
+            c.target, c.subtarget = rig, ik + s
+            c.pole_target, c.pole_subtarget = rig, pole + s
+            c.chain_count = 2
+            driven_influence(c, prop)
+            c2 = rig.pose.bones[end + s].constraints.new('COPY_ROTATION')
+            c2.target, c2.subtarget = rig, ik + s
+            driven_influence(c2, prop)
+            c.pole_angle = solve_pole_angle(rig, lower + s, c)
+    rig.show_in_front = True
+    return rig
+
+
+def solve_pole_angle(rig, bone, con):
+    """Pole angle that keeps the chain in its rest pose."""
+    pb = rig.pose.bones[bone]
+    rest_tail = rig.data.bones[bone].tail_local.copy()
+    rest_mid = rig.data.bones[bone].head_local.copy()
+
+    def err(a):
+        con.pole_angle = a
+        bpy.context.view_layer.update()
+        return (pb.head - rest_mid).length + (pb.tail - rest_tail).length
+
+    best = min((err(math.radians(d)), math.radians(d)) for d in range(-180, 180, 5))[1]
+    for step in (2.0, 0.5, 0.1):
+        cand = [best + math.radians(step * k) for k in range(-3, 4)]
+        best = min((err(a), a) for a in cand)[1]
+    con.pole_angle = best
+    return best
+
+
+def assign_weights(obj, rig):
+    w = json.load(open(os.path.join(ASSETS, "weights.game_engine.json")))["weights"]
+    index = {mh: i for i, mh in enumerate(obj["mh_index"])}
+    for bone, pairs in w.items():
+        sel = [(index[v], wt) for v, wt in pairs if v in index]
+        if not sel:
+            continue
+        g = obj.vertex_groups.get(bone) or obj.vertex_groups.new(name=bone)
+        for vi, wt in sel:
+            g.add([vi], wt, 'REPLACE')
+    del obj["mh_index"]
+    add_armature(obj, rig)
+
+
+def add_armature(obj, rig):
+    mod = obj.modifiers.new("Armature", 'ARMATURE')
+    mod.object = rig
+    obj.modifiers.move(len(obj.modifiers) - 1, 0)
+    obj.parent = rig
+
+
+def parent_to_bone(obj, rig, bone):
+    mw = obj.matrix_world.copy()
+    obj.parent = rig
+    obj.parent_type = 'BONE'
+    obj.parent_bone = bone
+    bpy.context.view_layer.update()
+    obj.matrix_world = mw
 
 
 # --------------------------------------------------------------------------
-# REST skeleton (A-pose).  World: Z up, character faces -Y, its left is +X.
+# Landmarks + muscle definition sculpt
 # --------------------------------------------------------------------------
-RL, RU, RF = X, Z, -Y                 # rest lateral(left) / up / forward
-T_REST = (RL, RU, RF)
-PR = V((0.0, 0.0, 0.975))             # pelvis centre in rest pose
+class Landmarks:
+    def __init__(self, bones, co):
+        self.b = bones
+        self.co = co
+        self.pelvis = bones["pelvis"]["head"]
+        self.neck = bones["neck_01"]["head"]
+        sh = bones["upperarm_l"]["head"]
+        self.z_sh = sh.z                                    # shoulder joint height
+        self.z_nip = sh.z - 0.165                           # nipple line
+        self.z_navel = self.pelvis.z + 0.105
+        self.z_xiph = self.z_nip - 0.06                     # bottom of sternum
+
+    def head(self, n):
+        return self.b[n]["head"]
+
+    def tail(self, n):
+        return self.b[n]["tail"]
+
+    def surf(self, x, z, side=-1, r=0.012):
+        """Body surface point at lateral x / height z on the front (-1) or back (+1)."""
+        c = self.co
+        m = (np.abs(c[:, 0] - x) < r) & (np.abs(c[:, 2] - z) < r) & (np.abs(c[:, 1]) < 0.3)
+        ys = c[m, 1]
+        y = ys.min() if side < 0 else ys.max()
+        return V((x, y, z))
+
+    def limb_surf(self, bone, t, direction):
+        """Surface point around a limb bone at fraction t, in `direction` from the axis."""
+        a, b = self.head(bone), self.tail(bone)
+        p = a.lerp(b, t)
+        u = (b - a).normalized()
+        d = perp(direction, u)
+        rel = self.co - np.array(p)
+        along = rel @ np.array(u)
+        m = np.abs(along) < 0.012
+        side = rel[m] - along[m, None] * np.array(u)
+        dist = np.linalg.norm(side, axis=1)
+        score = (side @ np.array(d)) / np.maximum(dist, 1e-6)
+        ok = (score > 0.97) & (dist < 0.16)
+        if not ok.any():
+            return p + d * 0.05
+        return p + d * float(dist[ok].max())
 
 
-def Lr(lat, up, fwd):
-    return PR + RL * lat + RU * up + RF * fwd
+def sculpt_definition(obj, lm):
+    """Displace vertices along their normals: bumps (+) and grooves (-) in metres."""
+    co = vert_co(obj)
+    nrm = np.empty(len(co) * 3)
+    obj.data.vertices.foreach_get("normal", nrm)
+    nrm = nrm.reshape(-1, 3)
+    disp = np.zeros(len(co))
 
+    def bump(c, axes, semi, amp):
+        R = np.array([list(a) for a in axes])
+        q2 = ((((co - np.array(c)) @ R.T) / np.array(semi)) ** 2).sum(1)
+        return amp * np.exp(-q2)
 
-def Dr(lat, up, fwd):
-    return (RL * lat + RU * up + RF * fwd).normalized()
+    def groove(a, b, width, amp, depth=0.03):
+        a, b = np.array(a), np.array(b)
+        ab = b - a
+        t = np.clip(((co - a) @ ab) / ab.dot(ab), 0, 1)
+        d = np.linalg.norm(co - (a + t[:, None] * ab), axis=1)
+        return amp * np.exp(-(d / width) ** 2) * (d < depth)
 
+    T = (X, Z, -Y)
+    S = lm.surf
+    for s, sg in SIDES:
+        x = lambda v: sg * v  # noqa: E731
+        # --- chest
+        disp += bump(S(x(0.085), lm.z_nip + 0.035), T, (0.075, 0.055, 0.03), 0.006)      # pec mass
+        disp += groove(S(x(0.025), lm.z_nip - 0.035), S(x(0.105), lm.z_nip - 0.045), 0.010, -0.004)
+        disp += groove(S(x(0.105), lm.z_nip - 0.045), S(x(0.155), lm.z_nip + 0.005), 0.010, -0.0035)
+        disp += groove(S(x(0.13), lm.z_sh - 0.02), S(x(0.155), lm.z_nip + 0.02), 0.010, -0.003)  # delto-pec
+        disp += groove(S(x(0.03), lm.z_sh + 0.025), S(x(0.13), lm.z_sh + 0.02), 0.008, -0.0025)   # clavicle edge
+        # --- abs (rectus columns, semilunar line, obliques, serratus)
+        for i, zc in enumerate(np.linspace(lm.z_xiph - 0.035, lm.z_navel + 0.01, 3)):
+            disp += bump(S(x(0.036), zc), T, (0.028, 0.026, 0.02), 0.0035)
+        disp += bump(S(x(0.036), lm.z_navel - 0.05), T, (0.03, 0.04, 0.02), 0.002)
+        disp += groove(S(x(0.075), lm.z_xiph + 0.01), S(x(0.07), lm.z_navel - 0.08), 0.009, -0.003)
+        disp += bump(S(x(0.11), lm.z_navel + 0.02), T, (0.03, 0.07, 0.03), 0.003)          # obliques
+        for i in range(3):
+            disp += bump(S(x(0.118 + 0.006 * i), lm.z_nip - 0.03 - 0.03 * i), T,
+                         (0.014, 0.01, 0.02), 0.0022)                                     # serratus
+        disp += groove(S(x(0.09), lm.z_navel - 0.06), S(x(0.035), lm.z_navel - 0.15), 0.012, -0.003)  # iliac
+        # --- back: lats edge, spine erectors
+        disp += bump(S(x(0.06), lm.z_navel + 0.05, +1), T, (0.03, 0.1, 0.02), 0.003)
+        # --- shoulder / arm
+        up, lo = "upperarm_" + s, "lowerarm_" + s
+        ua, fa = lm.head(up), lm.head(lo)
+        u = (fa - ua).normalized()
+        front = perp(-Y, u)
+        outer = perp(X * sg, u)
+        ax = frame(u, front)
+        disp += bump(lm.limb_surf(up, 0.05, front), ax, (0.06, 0.04, 0.04), 0.004)        # front delt
+        disp += bump(lm.limb_surf(up, 0.12, outer), ax, (0.07, 0.045, 0.04), 0.005)       # side delt
+        disp += bump(lm.limb_surf(up, 0.08, Y), ax, (0.06, 0.04, 0.04), 0.003)            # rear delt
+        disp += groove(lm.limb_surf(up, 0.32, front + outer * 0.6),
+                       lm.limb_surf(up, 0.45, outer), 0.009, -0.003)                       # delt insertion
+        disp += bump(lm.limb_surf(up, 0.6, front), ax, (0.075, 0.03, 0.03), 0.005)       # biceps
+        disp += bump(lm.limb_surf(up, 0.5, -front), ax, (0.09, 0.035, 0.03), 0.004)      # triceps
+        disp += groove(lm.limb_surf(up, 0.35, outer), lm.limb_surf(up, 0.85, outer + front * 0.3),
+                       0.008, -0.003)                                                      # biceps / triceps
+        f_front = perp(-Y, (lm.tail(lo) - fa))
+        f_out = perp(X * sg, (lm.tail(lo) - fa))
+        fax = frame(lm.tail(lo) - fa, f_front)
+        disp += bump(lm.limb_surf(lo, 0.25, f_out + f_front), fax, (0.07, 0.025, 0.025), 0.004)  # brachiorad.
+        disp += bump(lm.limb_surf(lo, 0.3, -f_out + f_front), fax, (0.07, 0.025, 0.025), 0.003)  # flexors
+        # --- legs
+        th, ca = "thigh_" + s, "calf_" + s
+        tu = (lm.tail(th) - lm.head(th)).normalized()
+        tf, to = perp(-Y, tu), perp(X * sg, tu)
+        tax = frame(tu, tf)
+        disp += bump(lm.limb_surf(th, 0.5, tf), tax, (0.16, 0.04, 0.04), 0.004)            # rectus femoris
+        disp += bump(lm.limb_surf(th, 0.55, to + tf * 0.3), tax, (0.15, 0.04, 0.04), 0.005)  # vastus lat.
+        disp += bump(lm.limb_surf(th, 0.85, -to + tf), tax, (0.06, 0.035, 0.03), 0.006)    # teardrop (VMO)
+        disp += groove(lm.limb_surf(th, 0.25, to + tf * 0.6), lm.limb_surf(th, 0.8, to + tf * 0.9),
+                       0.009, -0.003)
+        disp += groove(lm.limb_surf(th, 0.1, -to + tf * 0.4), lm.limb_surf(th, 0.75, -to + tf * 0.8),
+                       0.009, -0.0025)                                                     # sartorius line
+        cu = (lm.tail(ca) - lm.head(ca)).normalized()
+        cb, co_ = perp(Y, cu), perp(X * sg, cu)
+        cax = frame(cu, cb)
+        disp += bump(lm.limb_surf(ca, 0.28, cb + co_ * 0.6), cax, (0.08, 0.03, 0.03), 0.005)  # gastroc lat
+        disp += bump(lm.limb_surf(ca, 0.3, cb - co_ * 0.6), cax, (0.09, 0.03, 0.03), 0.006)   # gastroc med
+        disp += bump(lm.limb_surf(ca, 0.3, -cb + co_ * 0.5), cax, (0.1, 0.02, 0.02), 0.003)   # tibialis
+    # midline
+    disp += groove(S(0, lm.z_nip + 0.07), S(0, lm.z_xiph), 0.012, -0.003)                # sternum
+    disp += groove(S(0, lm.z_xiph), S(0, lm.z_navel - 0.02), 0.008, -0.0035)              # linea alba
+    for zc in np.linspace(lm.z_xiph - 0.035, lm.z_navel + 0.01, 3)[:-1] + 0.034:
+        disp += groove(S(-0.06, zc), S(0.06, zc - 0.006), 0.007, -0.0028)                 # tendinous lines
+    disp += groove(S(0, lm.z_navel - 0.06, +1), S(0, lm.z_sh - 0.05, +1), 0.012, -0.004)  # spine
 
-SIDES = (("L", 1), ("R", -1))
-LEN = dict(upper_arm=0.28, forearm=0.255, thigh=0.42, shin=0.44, foot=0.17)
-HAND_GRIP = 0.075   # wrist -> grip centre (along the hand)
-
-RJ = {
-    "pelvis": PR, "root": Lr(0, -0.03, 0), "waist": Lr(0, 0.17, 0),
-    "chest": Lr(0, 0.34, 0), "neck": Lr(0, 0.50, -0.015),
-    "head_base": Lr(0, 0.62, 0.0), "head": Lr(0, 0.69, 0.025),
-    "head_top": Lr(0, 0.80, 0.03),
-}
-for _sd, _s in SIDES:
-    sj = Lr(_s * 0.185, 0.465, -0.015)
-    el = sj + Dr(_s * 0.62, -0.78, -0.03) * LEN["upper_arm"]
-    wr = el + Dr(_s * 0.50, -0.86, 0.08) * LEN["forearm"]
-    hp = Lr(_s * 0.092, -0.025, 0.0)
-    kn = hp + Dr(_s * 0.03, -1.0, 0.0) * LEN["thigh"]
-    an = kn + Dr(0.0, -1.0, -0.01) * LEN["shin"]
-    RJ.update({
-        "clav." + _sd: Lr(_s * 0.025, 0.475, 0.02), "shoulder." + _sd: sj,
-        "elbow." + _sd: el, "wrist." + _sd: wr,
-        "hand_tip." + _sd: wr + (wr - el).normalized() * 0.11,
-        "hip." + _sd: hp, "knee." + _sd: kn, "ankle." + _sd: an,
-        "toe." + _sd: an + Dr(_s * 0.02, -0.36, 1.0) * LEN["foot"],
-    })
-
-
-def hand_frame(sd, s):
-    """(y along hand, t = handle/thumb axis, m = palm normal, grip centre) in rest."""
-    w = RJ["wrist." + sd]
-    y = (RJ["hand_tip." + sd] - w).normalized()
-    t = perp(RF, y)
-    m = s * y.cross(t)
-    grip = w + y * HAND_GRIP + m * 0.016
-    return y, t, m, grip
-
-
-# --------------------------------------------------------------------------
-# Body sculpt (in rest pose)
-# --------------------------------------------------------------------------
-def sculpt_hand(sc, sd, s):
-    y, t, m, G = hand_frame(sd, s)
-    E = sc.ellipsoid
-    w = RJ["wrist." + sd]
-    rf = 0.028                                         # finger wrap radius
-
-    def ring(theta, off):
-        th = math.radians(theta)
-        return G + t * off + rf * (math.cos(th) * y + math.sin(th) * m)
-
-    knuckle = ring(-55, 0.0)
-    E((w + knuckle) / 2 + m * 0.004, frame(knuckle - w, m), (0.052, 0.043, 0.017), 8)  # palm
-    E(G - y * 0.03 + m * 0.008 - t * 0.026, (y, t, m), (0.03, 0.015, 0.013), 9)  # hypothenar
-    E(G - y * 0.037 + m * 0.01 + t * 0.026, (y, t, m), (0.03, 0.018, 0.016), 9)  # thenar
-    sc.limb(w - y * 0.03, w + y * 0.02, 0.027, 0.026, 8, n=2)                   # wrist
-    # four fingers curled around the handle (index next to the thumb)
-    for off, r, span in ((0.027, 0.0098, 1.0), (0.008, 0.0102, 1.06),
-                         (-0.011, 0.0096, 1.0), (-0.028, 0.0084, 0.88)):
-        pts = [ring(a, off) for a in (-55, -55 + 75 * span, -55 + 150 * span, -55 + 215 * span)]
-        sc.ball(pts[0], r * 1.15, 9)                                  # knuckle
-        sc.chain(pts, r, r * 0.85, 9)
-    # thumb wraps over the index finger
-    sc.chain([G - y * 0.035 + t * 0.034 + m * 0.006,
-              G - y * 0.004 + t * 0.043 + m * 0.028,
-              G + y * 0.014 + t * 0.03 + m * 0.04,
-              G + y * 0.02 + t * 0.012 + m * 0.043], 0.012, 0.0095, 9)
-
-
-def build_body():
-    sc = Sculpt("Body")
-    E = sc.ellipsoid
-    T = T_REST
-
-    # --- torso core
-    E(Lr(0, 0.02, -0.005), T, (0.165, 0.11, 0.105), 6)            # pelvis
-    E(Lr(0, 0.16, 0.0), T, (0.135, 0.12, 0.095), 6)               # abdomen
-    E(Lr(0, 0.32, -0.01), T, (0.158, 0.15, 0.112), 6)             # rib cage
-    E(Lr(0, 0.445, -0.015), T, (0.19, 0.065, 0.095), 6)           # shoulder girdle
-    E(Lr(0, 0.0, 0.06), T, (0.09, 0.06, 0.045), 6)                # lower abdomen
-    for s in (1, -1):
-        pa = frame(RL * s * 0.9 + RU * 0.25, RF)
-        E(Lr(s * 0.07, 0.385, 0.072), pa, (0.098, 0.074, 0.034), 7)   # pec major
-        E(Lr(s * 0.05, 0.35, 0.07), T, (0.06, 0.04, 0.03), 7)          # pec lower edge
-        E(Lr(s * 0.125, 0.40, 0.035), T, (0.045, 0.06, 0.05), 8)       # pec -> armpit
-        E(Lr(s * 0.125, 0.29, -0.04), T, (0.055, 0.12, 0.075), 8)      # lats
-        E(Lr(s * 0.09, 0.34, -0.085), T, (0.06, 0.09, 0.04), 8)        # mid back / scapula
-        for i in range(3):                                            # serratus
-            E(Lr(s * 0.128, 0.25 + i * 0.033, 0.035), T, (0.022, 0.013, 0.022), 6)
-        E(Lr(s * 0.112, 0.13, 0.03), T, (0.045, 0.085, 0.06), 8)       # obliques
-        E(Lr(s * 0.075, 0.495, -0.04), frame(RL * s + RU * 0.6, RF),
-          (0.08, 0.035, 0.045), 8)                                    # traps
-        E(Lr(s * 0.08, 0.485, 0.045), frame(RL * s, RF), (0.07, 0.012, 0.012), 9)  # clavicle
-        E(Lr(s * 0.08, -0.02, -0.06), T, (0.09, 0.09, 0.075), 7)       # glutes
-        E(Lr(s * 0.04, 0.12, -0.10), T, (0.03, 0.13, 0.025), 8)        # spinal erectors
-        for i in range(3):                                            # six pack
-            E(Lr(s * 0.034, 0.085 + i * 0.066, 0.083), T, (0.032, 0.03, 0.014), 6)
-    # grooves: linea alba, spine, navel
-    sc.capsule(Lr(0, 0.06, 0.108), Lr(0, 0.27, 0.108), 0.006, 3, neg=True)
-    sc.capsule(Lr(0, 0.02, -0.118), Lr(0, 0.44, -0.13), 0.009, 3, neg=True)
-    sc.ball(Lr(0, 0.035, 0.105), 0.008, 3, neg=True)
-
-    # --- neck & head
-    sc.limb(Lr(0, 0.46, -0.02), Lr(0, 0.64, 0.01), 0.058, 0.05, 6)
-    for s in (1, -1):  # sternocleidomastoid
-        sc.capsule(Lr(s * 0.045, 0.62, 0.0), Lr(s * 0.018, 0.49, 0.04), 0.015, 6)
-    E(Lr(0, 0.555, 0.05), T, (0.012, 0.015, 0.01), 9)                # larynx
-    H = RJ["head"]
-    E(H, T, (0.079, 0.102, 0.093), 6)                                 # cranium
-    E(H - RU * 0.055 + RF * 0.025, T, (0.062, 0.05, 0.065), 6)        # jaw
-    E(H - RU * 0.10 + RF * 0.055, T, (0.03, 0.022, 0.03), 7)          # chin
-    E(H + RF * 0.086 - RU * 0.012, T, (0.011, 0.024, 0.016), 7)       # nose
-    E(H + RF * 0.072 + RU * 0.028, T, (0.05, 0.013, 0.014), 6)        # brow
-    for s in (1, -1):
-        E(H + RL * s * 0.076 - RU * 0.005 - RF * 0.005, T, (0.012, 0.03, 0.02), 9)  # ear
-        E(H + RL * s * 0.045 + RF * 0.055 - RU * 0.03, T, (0.022, 0.02, 0.018), 6)  # cheek
-        sc.ball(H + RL * s * 0.032 + RF * 0.088 + RU * 0.012, 0.009, 2.5, neg=True)  # eye socket
-
-    # --- arms
-    for sd, s in SIDES:
-        sj, el, wr = RJ["shoulder." + sd], RJ["elbow." + sd], RJ["wrist." + sd]
-        u = (el - sj).normalized()
-        ax = frame(u, RF)                      # w = front of the arm (biceps)
-        front, out = ax[2], perp(RL * s, u)
-        sc.limb(sj, el, 0.047, 0.037, 7)
-        E(sj + RL * s * 0.015 + RU * 0.012, frame(u, RF), (0.068, 0.062, 0.066), 7)  # delt cap
-        E(sj + RF * 0.042 + RL * s * 0.02 - RU * 0.02, frame(u, RF), (0.065, 0.045, 0.035), 8)  # ant.
-        E(sj + RL * s * 0.048 - RU * 0.03, frame(u, out), (0.07, 0.035, 0.04), 8)   # lateral
-        E(sj - RF * 0.04 + RL * s * 0.02 - RU * 0.02, frame(u, -RF), (0.06, 0.04, 0.03), 8)  # post.
-        E(sj.lerp(el, 0.33) + out * 0.012, ax, (0.07, 0.04, 0.04), 8)      # delt insertion
-        E(sj.lerp(el, 0.56) + front * 0.024, ax, (0.085, 0.036, 0.038), 8)  # biceps
-        E(sj.lerp(el, 0.75) + front * 0.012 + out * 0.012, ax, (0.06, 0.03, 0.03), 8)  # brachialis
-        E(sj.lerp(el, 0.48) - front * 0.025, ax, (0.10, 0.042, 0.04), 8)   # triceps long
-        E(sj.lerp(el, 0.45) - front * 0.018 + out * 0.022, ax, (0.08, 0.03, 0.03), 8)  # lateral head
-        sc.ball(el - front * 0.01, 0.035, 8)                                 # elbow
-        fu = (wr - el).normalized()
-        fax = frame(fu, RF)
-        fout = perp(RL * s, fu)
-        sc.limb(el, wr, 0.037, 0.026, 7)
-        E(el.lerp(wr, 0.28) + fax[2] * 0.012 - fout * 0.008, fax, (0.075, 0.035, 0.032), 8)  # flexors
-        E(el.lerp(wr, 0.22) + fout * 0.018 + fax[2] * 0.012, fax, (0.075, 0.025, 0.028), 8)  # brachiorad.
-        E(el.lerp(wr, 0.3) - fax[2] * 0.012 + fout * 0.01, fax, (0.07, 0.028, 0.026), 8)    # extensors
-        sculpt_hand(sc, sd, s)
-
-    # --- legs
-    for sd, s in SIDES:
-        hp, kn, an, toe = (RJ["hip." + sd], RJ["knee." + sd],
-                           RJ["ankle." + sd], RJ["toe." + sd])
-        tu = (kn - hp).normalized()
-        tax = frame(tu, RF)                     # w = front of thigh
-        top, outer = tax[2], perp(RL * s, tu)
-        sc.limb(hp, kn, 0.082, 0.05, 6)
-        E(hp.lerp(kn, 0.45) + top * 0.04, tax, (0.2, 0.06, 0.05), 7)                # rectus fem.
-        E(hp.lerp(kn, 0.5) + outer * 0.04 + top * 0.01, tax, (0.2, 0.05, 0.06), 7)  # vastus lat.
-        E(hp.lerp(kn, 0.78) - outer * 0.035 + top * 0.02, tax, (0.08, 0.045, 0.045), 8)  # VMO
-        E(hp.lerp(kn, 0.5) - top * 0.035, tax, (0.19, 0.06, 0.05), 7)               # hamstrings
-        E(hp.lerp(kn, 0.25) - outer * 0.04, tax, (0.13, 0.05, 0.05), 7)             # adductors
-        E(hp.lerp(kn, 0.15) + outer * 0.045 + top * 0.02, tax, (0.07, 0.035, 0.035), 8)  # TFL
-        sc.ball(kn + top * 0.012, 0.047, 8)                                         # knee
-        E(kn + top * 0.045 - tu * 0.005, tax, (0.03, 0.03, 0.015), 9)              # patella
-        su = (an - kn).normalized()
-        sax = frame(su, RF)
-        sfront, sout = sax[2], perp(RL * s, su)
-        sc.limb(kn, an, 0.046, 0.03, 7)
-        E(kn.lerp(an, 0.28) - sfront * 0.03 + sout * 0.018, sax, (0.11, 0.035, 0.04), 8)  # gastroc lat
-        E(kn.lerp(an, 0.32) - sfront * 0.03 - sout * 0.02, sax, (0.12, 0.04, 0.042), 8)   # gastroc med
-        E(kn.lerp(an, 0.55) - sfront * 0.015, sax, (0.14, 0.04, 0.03), 8)           # soleus
-        E(kn.lerp(an, 0.3) + sfront * 0.02 + sout * 0.012, sax, (0.12, 0.022, 0.02), 8)  # tibialis
-        sc.capsule(kn.lerp(an, 0.75) - sfront * 0.02, an - sfront * 0.03, 0.014, 9)  # achilles
-        sc.ball(an, 0.036, 8)
-        for o in (0.025, -0.025):                                                    # malleoli
-            sc.ball(an + sout * o, 0.016, 9)
-        sc.capsule(an + RF * 0.02 - RU * 0.03, toe, 0.03, 8)                         # foot (in shoe)
-        sc.ball(an - RF * 0.035 - RU * 0.04, 0.032, 8)                               # heel
-
-    return sc.to_mesh("GymCharacter")
+    # keep hands / face / feet untouched
+    disp *= DEFINITION * ((co[:, 2] > 0.35) & (np.abs(co[:, 0]) < 0.55))
+    set_vert_co(obj, co + nrm * disp[:, None])
 
 
 # --------------------------------------------------------------------------
-# Muscle heat map (orange = primary target, blue = secondary)
+# Heat map
 # --------------------------------------------------------------------------
-BASE_COL = np.array([0.80, 0.82, 0.85])
+BASE_COL = np.array([0.70, 0.72, 0.76])
 BLUE = np.array([0.02, 0.12, 1.0])
 ORANGE = np.array([1.0, 0.23, 0.02])
 
 
-def heat_sources():
-    src = []  # (centre, axes, semi-axes, peak)
-    for sd, s in SIDES:
-        sj, el = RJ["shoulder." + sd], RJ["elbow." + sd]
-        ax = frame(el - sj, RF)
-        src += [
-            (Lr(s * 0.07, 0.395, 0.11), T_REST, (0.11, 0.075, 0.09), 1.0),     # pec core
-            (Lr(s * 0.075, 0.37, 0.10), T_REST, (0.13, 0.105, 0.10), 0.45),   # pec edge
-            (sj + RF * 0.06 + RL * s * 0.025 - RU * 0.02, T_REST, (0.05, 0.065, 0.05), 1.0),  # front delt
-            (sj + RL * s * 0.06 - RU * 0.02, T_REST, (0.06, 0.08, 0.06), 0.4),  # side delt
-            (sj.lerp(el, 0.5) - ax[2] * 0.035, ax, (0.13, 0.07, 0.06), 0.38),   # triceps
-        ]
-    return src
-
-
-def smoothstep(e0, e1, x):
-    t = np.clip((x - e0) / (e1 - e0), 0, 1)
-    return t * t * (3 - 2 * t)
-
-
-def vert_co(obj):
-    co = np.empty(len(obj.data.vertices) * 3)
-    obj.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3)
-
-
-def paint_heat(obj):
+def paint_heat(obj, lm):
     co = vert_co(obj)
+    T = (X, Z, -Y)
+    src = []
+    for s, sg in SIDES:
+        up = "upperarm_" + s
+        u = (lm.tail(up) - lm.head(up)).normalized()
+        ax = frame(u, perp(-Y, u))
+        front, outer = perp(-Y, u), perp(X * sg, u)
+        src += [
+            (lm.surf(sg * 0.075, lm.z_nip + 0.03), T, (0.125, 0.085, 0.09), 1.0),      # pec core
+            (lm.surf(sg * 0.085, lm.z_nip + 0.02), T, (0.15, 0.115, 0.10), 0.45),      # pec edge
+            (lm.limb_surf(up, 0.08, front), T, (0.05, 0.06, 0.05), 1.0),                # front delt
+            (lm.limb_surf(up, 0.15, outer), T, (0.06, 0.08, 0.06), 0.42),               # side delt
+            (lm.limb_surf(up, 0.5, -front), ax, (0.12, 0.06, 0.06), 0.38),              # triceps
+        ]
     w = np.zeros(len(co))
-    for c, axes, semi, peak in heat_sources():
+    for c, axes, semi, peak in src:
         R = np.array([list(a) for a in axes])
         q2 = ((((co - np.array(c)) @ R.T) / np.array(semi)) ** 2).sum(1)
         w = np.maximum(w, peak * np.exp(-1.4 * q2))
-    a = smoothstep(0.06, 0.22, w)[:, None]          # base -> blue
-    b = smoothstep(0.40, 0.70, w)[:, None]          # blue -> orange
+    w *= np.abs(co[:, 0]) < 0.5
+    a = smoothstep(0.05, 0.28, w)[:, None]
+    b = smoothstep(0.32, 0.88, w)[:, None]
     col = BASE_COL * (1 - a) + (BLUE * (1 - b) + ORANGE * b) * a
     rgba = np.hstack([col, np.ones((len(co), 1))]).astype(np.float32)
     attr = obj.data.color_attributes.new("Heat", 'FLOAT_COLOR', 'POINT')
     attr.data.foreach_set("color", rgba.ravel())
     obj.data.color_attributes.active_color = attr
-
-
-# --------------------------------------------------------------------------
-# Shorts (cut from the body surface, then inflated)
-# --------------------------------------------------------------------------
-def shorts_mask(co):
-    mask = (co[:, 2] - PR.z < 0.09) & (np.abs(co[:, 0]) < 0.26)
-    for sd, s in SIDES:
-        hp, kn = np.array(RJ["hip." + sd]), np.array(RJ["knee." + sd])
-        d = kn - hp
-        t = ((co - hp) @ d) / d.dot(d)
-        mask &= ~(((co[:, 0] * s) > 0) & (t > 0.5))
-    return mask
-
-
-def build_shorts(body, mat):
-    me = body.data.copy()
-    me.name = "Shorts"
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    centers = np.array([f.calc_center_median() for f in bm.faces])
-    keep = shorts_mask(centers)
-    bmesh.ops.delete(bm, geom=[f for f, k in zip(bm.faces, keep) if not k], context='FACES')
-    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
-    for _ in range(3):  # straighten the hem
-        bmesh.ops.smooth_vert(bm, verts=[v for v in bm.verts if v.is_boundary], factor=0.5,
-                              use_axis_x=True, use_axis_y=True, use_axis_z=True)
-    bm.to_mesh(me)
-    bm.free()
-    for a in list(me.color_attributes):
-        me.color_attributes.remove(a)
-    me.materials.clear()
-    me.materials.append(mat)
-    obj = bpy.data.objects.new("Shorts", me)
-    bpy.context.scene.collection.objects.link(obj)
-    sm = obj.modifiers.new("Drape", 'SMOOTH')         # hide the anatomy underneath
-    sm.factor, sm.iterations = 1.0, 25
-    d = obj.modifiers.new("Inflate", 'DISPLACE')
-    d.strength, d.mid_level = 0.016, 0.0
-    so = obj.modifiers.new("Thickness", 'SOLIDIFY')
-    so.thickness, so.offset = 0.005, 1
-    return obj
 
 
 # --------------------------------------------------------------------------
@@ -633,9 +752,9 @@ def build_dumbbell(name, center, axis, mats):
     plate, chrome, knurl = mats
     axis = axis.normalized()
     parts = [cylinder("Handle", center - axis * 0.075, center + axis * 0.075, 0.0165, knurl)]
-    for s in (1, -1):
+    for sg in (1, -1):
         def at(off):
-            return center + axis * s * off
+            return center + axis * sg * off
         parts += [
             cylinder("Collar", at(0.075), at(0.095), 0.03, chrome, bevel=0.003),
             cylinder("Hub", at(0.0949), at(0.1785), 0.04, chrome),
@@ -647,66 +766,124 @@ def build_dumbbell(name, center, axis, mats):
     return join(parts, name)
 
 
-def build_shoe(sd, s, mat_upper, mat_sole):
-    sc = Sculpt("Shoe" + sd, resolution=0.005)
-    an, toe = RJ["ankle." + sd], RJ["toe." + sd]
-    fwd = perp(toe - an, RU)
-    ax = frame(fwd, RU)
-    base = V((an.x, an.y, 0.0))
-    sc.ellipsoid(base + RU * 0.062, ax, (0.075, 0.048, 0.052), 6)                 # heel counter
-    sc.ellipsoid(base + fwd * 0.11 + RU * 0.045, ax, (0.105, 0.052, 0.04), 6)    # vamp / toe box
-    sc.capsule(an, an + RU * 0.035, 0.044, 6)                                   # collar
-    sc.ellipsoid(base + fwd * 0.075 + RU * 0.078, ax, (0.07, 0.033, 0.024), 8)   # tongue
-    sc.ellipsoid(base - fwd * 0.055 + RU * 0.085, ax, (0.02, 0.025, 0.03), 8)    # pull tab
-    upper = sc.to_mesh("ShoeUpper")
-    retopo(upper, 2500, voxel=0.004)
-    upper.data.materials.append(mat_upper)
-    sole = box("Sole", base + fwd * 0.045 + RU * 0.016, (0.30, 0.115, 0.032),
-               frame(fwd, RU), 0.014, mat_sole)
-    parts = [upper, sole]
-    for i in range(4):  # lace ridges
-        p = base + fwd * (0.05 + i * 0.022) + RU * (0.098 - i * 0.008)
-        parts.append(box("Lace", p, (0.008, 0.05, 0.006), frame(fwd, RU), 0.002, mat_sole, 2))
-    shoe = join(parts, "Shoe." + sd)
-    for p in shoe.data.polygons:
-        p.use_smooth = True
-    return shoe
+# --------------------------------------------------------------------------
+# Clothing: shorts + shoes from the MakeHuman tights helper
+# --------------------------------------------------------------------------
+def build_shorts(mh, bones, rig, mat):
+    pel = bones["pelvis"]["head"]
+    legs = [(np.array(bones["thigh_" + s]["head"]), np.array(bones["thigh_" + s]["tail"]), sg)
+            for s, sg in SIDES]
+
+    def keep(c):
+        if c[2] > pel.z + 0.075 or abs(c[0]) > 0.3:
+            return False
+        for h, k, sg in legs:
+            d = k - h
+            if c[0] * sg > 0 and ((c - h) @ d) / d.dot(d) > 0.42:
+                return False
+        return True
+
+    obj = mh.mesh_object("Shorts", ["helper-tights"], keep)
+    straighten_hems(obj, pel.z + 0.06, legs)
+    obj.data.materials.append(mat)
+    assign_weights(obj, rig)
+    d = obj.modifiers.new("Loose", 'DISPLACE')
+    d.strength, d.mid_level = 0.008, 0.0
+    sub = obj.modifiers.new("Subdivision", 'SUBSURF')
+    sub.levels = sub.render_levels = 2
+    so = obj.modifiers.new("Thickness", 'SOLIDIFY')
+    so.thickness, so.offset = 0.004, 1
+    return obj
 
 
-def build_bench(TJ, mats):
+def straighten_hems(obj, waist_z, legs):
+    """Snap the jagged cut edges onto clean planes (waistband, leg openings)."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    for v in bm.verts:
+        if not v.is_boundary:
+            continue
+        c = np.array(v.co)
+        if c[2] > waist_z - 0.03:
+            v.co.z = waist_z + 0.012
+            continue
+        for h, k, sg in legs:
+            if c[0] * sg > 0:
+                d = k - h
+                t = ((c - h) @ d) / d.dot(d)
+                v.co = V(c + (0.40 - t) * d)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
+def build_shoes(mh, bones, rig, mat_upper, mat_sole):
+    shoes = []
+    for s, sg in SIDES:
+        an = bones["foot_" + s]["head"]
+        obj = mh.mesh_object("Shoe_" + s, ["helper-tights"],
+                             lambda c: c[2] < an.z + 0.035 and c[0] * sg > 0.02)
+        obj.data.materials.append(mat_upper)
+        assign_weights(obj, rig)
+        d = obj.modifiers.new("Loose", 'DISPLACE')
+        d.strength, d.mid_level = 0.006, 0.0
+        sub = obj.modifiers.new("Subdivision", 'SUBSURF')
+        sub.levels = sub.render_levels = 2
+        so = obj.modifiers.new("Thickness", 'SOLIDIFY')
+        so.thickness, so.offset = 0.004, 1
+        # sole, following the foot direction
+        co = vert_co(obj)
+        toe = bones["ball_" + s]["tail"]
+        fwd = perp(toe - an, Z)
+        lat = Z.cross(fwd)
+        along = (co - np.array(an)) @ np.array(fwd)
+        side = (co - np.array(an)) @ np.array(lat)
+        L0, L1 = along.min() - 0.012, along.max() + 0.012
+        W = (side.max() - side.min()) + 0.022
+        c = an + fwd * ((L0 + L1) / 2) + lat * ((side.max() + side.min()) / 2)
+        c.z = SOLE / 2 + 0.002
+        sole = box("Sole_" + s, c, (L1 - L0, W, SOLE + 0.004), frame(fwd, Z), 0.012, mat_sole)
+        parent_to_bone(sole, rig, "foot_" + s)
+        shoes += [obj, sole]
+    return shoes
+
+
+# --------------------------------------------------------------------------
+# Props: bench + studio
+# --------------------------------------------------------------------------
+def build_bench(fit, mats):
     pad, frame_m, rubber = mats
-    P, UP, FWD = TJ["P"], TJ["UP"], TJ["FWD"]
+    P, UP, FWD = fit["P"], fit["UP"], fit["FWD"]
     T = (Y, UP, FWD)
     objs = []
-    back = 0.118                                   # torso half-depth behind spine
-    c = P + UP * 0.47 - FWD * (back + 0.04)
-    objs.append(box("BackPad", c, (0.27, 0.88, 0.075), T, 0.03, pad, 6))
-    objs.append(box("BackBoard", c - FWD * 0.048, (0.24, 0.84, 0.02), T, 0.004, frame_m))
+    c = P + UP * 0.46 - FWD * (fit["back"] + 0.0375)
+    objs.append(box("BackPad", c, (0.28, 0.88, 0.075), T, 0.03, pad, 6))
+    objs.append(box("BackBoard", c - FWD * 0.048, (0.25, 0.84, 0.02), T, 0.004, frame_m))
     sa = (X, Y, Z)
-    seat_c = V((0.21, 0, TJ["seat_top"] - 0.04))
-    objs.append(box("SeatPad", seat_c, (0.40, 0.30, 0.08), sa, 0.03, pad, 6))
-    objs.append(box("SeatBoard", seat_c - Z * 0.05, (0.36, 0.26, 0.02), sa, 0.004, frame_m))
-    objs.append(box("Rail", V((0.05, 0, 0.31)), (1.05, 0.07, 0.07), sa, 0.008, frame_m))
-    objs.append(box("SeatPost", V((0.21, 0, 0.36)), (0.06, 0.06, 0.12), sa, 0.006, frame_m))
-    a, b = V((-0.25, 0, 0.31)), P + UP * 0.55 - FWD * (back + 0.10)
-    d = b - a
-    objs.append(box("BackStrut", (a + b) / 2, (d.length, 0.06, 0.06), frame(d, Y.cross(d)),
-                    0.006, frame_m))
-    hb = P + UP * 0.08 - FWD * (back + 0.10)
-    objs.append(box("Hinge", (hb + V((hb.x, 0, 0.31))) / 2, (0.08, 0.08, abs(hb.z - 0.31) + 0.06),
+    st = fit["seat_top"]
+    seat_c = V((P.x + 0.17, 0, st - 0.04))
+    objs.append(box("SeatPad", seat_c, (0.42, 0.30, 0.08), sa, 0.03, pad, 6))
+    objs.append(box("SeatBoard", seat_c - Z * 0.05, (0.38, 0.26, 0.02), sa, 0.004, frame_m))
+    rail_z = 0.31
+    objs.append(box("Rail", V((P.x + 0.02, 0, rail_z)), (1.10, 0.07, 0.07), sa, 0.008, frame_m))
+    post_h = seat_c.z - 0.06 - rail_z
+    objs.append(box("SeatPost", V((seat_c.x, 0, rail_z + post_h / 2)), (0.06, 0.06, post_h + 0.03),
                     sa, 0.006, frame_m))
-    for x0, x1, nm in ((0.52, 0.6, "Front"), (-0.42, -0.56, "Rear")):
-        a, b = V((x0, 0, 0.31)), V((x1, 0, 0.05))
+    a, b = V((P.x - 0.28, 0, rail_z)), c - FWD * 0.06 + UP * 0.08
+    d = b - a
+    objs.append(box("BackStrut", (a + b) / 2, (d.length, 0.06, 0.06), frame(d, Y.cross(d)), 0.006, frame_m))
+    hb = P - FWD * (fit["back"] + 0.08) + UP * 0.02
+    objs.append(box("Hinge", V((hb.x, 0, (hb.z + rail_z) / 2)), (0.08, 0.08, abs(hb.z - rail_z) + 0.05),
+                    sa, 0.006, frame_m))
+    for x0, x1, nm in ((P.x + 0.5, P.x + 0.58, "Front"), (P.x - 0.45, P.x - 0.59, "Rear")):
+        a, b = V((x0, 0, rail_z)), V((x1, 0, 0.05))
         d = b - a
-        objs.append(box(nm + "Leg", (a + b) / 2, (d.length, 0.06, 0.06), frame(d, Y.cross(d)),
-                        0.006, frame_m))
+        objs.append(box(nm + "Leg", (a + b) / 2, (d.length, 0.06, 0.06), frame(d, Y.cross(d)), 0.006, frame_m))
         objs.append(box(nm + "Base", V((x1, 0, 0.035)), (0.07, 0.50, 0.06), sa, 0.008, frame_m))
-        for s in (1, -1):
-            objs.append(box(nm + "Foot", V((x1, s * 0.24, 0.012)), (0.08, 0.06, 0.024),
-                            sa, 0.006, rubber))
+        for sg in (1, -1):
+            objs.append(box(nm + "Foot", V((x1, sg * 0.24, 0.012)), (0.08, 0.06, 0.024), sa, 0.006, rubber))
     for i in range(5):
-        objs.append(box("Ladder", V((-0.10 - i * 0.07, 0, 0.35)), (0.025, 0.09, 0.03), sa,
-                        0.004, frame_m))
+        objs.append(box("Ladder", V((P.x - 0.13 - i * 0.07, 0, rail_z + 0.04)), (0.025, 0.09, 0.03),
+                        sa, 0.004, frame_m))
     return join(objs, "Bench")
 
 
@@ -737,243 +914,300 @@ def build_studio(mat):
 
 
 # --------------------------------------------------------------------------
-# Rig
+# Hand / grip
 # --------------------------------------------------------------------------
-# name, head, tail, parent, roll-reference (bone Z), flesh radius (weighting)
-BONES = [
-    ("hips", RJ["root"], RJ["waist"], None, RF, 0.12),
-    ("spine", RJ["waist"], RJ["chest"], "hips", RF, 0.12),
-    ("chest", RJ["chest"], RJ["neck"], "spine", RF, 0.13),
-    ("neck", RJ["neck"], RJ["head_base"], "chest", RF, 0.05),
-    ("head", RJ["head_base"], RJ["head_top"], "neck", RF, 0.09),
-]
-for _sd, _s in SIDES:
-    BONES += [
-        ("shoulder." + _sd, RJ["clav." + _sd], RJ["shoulder." + _sd], "chest", RF, 0.06),
-        ("upper_arm." + _sd, RJ["shoulder." + _sd], RJ["elbow." + _sd], "shoulder." + _sd, RF, 0.045),
-        ("forearm." + _sd, RJ["elbow." + _sd], RJ["wrist." + _sd], "upper_arm." + _sd, RF, 0.034),
-        ("hand." + _sd, RJ["wrist." + _sd], RJ["hand_tip." + _sd], "forearm." + _sd, RF, 0.03),
-        ("thigh." + _sd, RJ["hip." + _sd], RJ["knee." + _sd], "hips", RF, 0.075),
-        ("shin." + _sd, RJ["knee." + _sd], RJ["ankle." + _sd], "thigh." + _sd, RF, 0.045),
-        ("foot." + _sd, RJ["ankle." + _sd], RJ["toe." + _sd], "shin." + _sd, RU, 0.035),
-    ]
-BONE = {b[0]: b for b in BONES}
+FINGERS = ("index", "middle", "ring", "pinky")
 
 
-def build_rig():
-    arm = bpy.data.armatures.new("Rig")
-    arm.display_type = 'OCTAHEDRAL'
-    rig = bpy.data.objects.new("Rig", arm)
-    bpy.context.scene.collection.objects.link(rig)
-    set_active(rig)
-    bpy.ops.object.mode_set(mode='EDIT')
-    eb = {}
-    for name, h, t, parent, ref, _r in BONES:
-        b = arm.edit_bones.new(name)
-        b.head, b.tail = h, t
-        b.align_roll(ref)
-        if parent:
-            b.parent = eb[parent]
-            b.use_connect = (eb[parent].tail - h).length < 1e-5
-        eb[name] = b
-    bpy.ops.object.mode_set(mode='OBJECT')
-    rig.show_in_front = True
-    for pb in rig.pose.bones:
-        pb.rotation_mode = 'QUATERNION'
-    return rig
+def hand_frame(rig, s):
+    """Rest-pose hand frame: (dir, across = thumb side, palm normal, grip centre)."""
+    B = rig.data.bones
+    wrist = B["hand_" + s].head_local
+    knuck = [B[f + "_01_" + s].head_local for f in FINGERS]
+    mid = sum(knuck, V()) / 4
+    d = (mid - wrist).normalized()
+    across = perp(knuck[0] - knuck[3], d)
+    palm = d.cross(across)
+    thumb = B["thumb_02_" + s].head_local
+    if (thumb - mid).dot(palm) < 0:
+        palm = -palm
+    grip = mid + palm * 0.024 - d * 0.022
+    return d, across, palm, grip
 
 
-def seg_dist(p, a, b):
-    ab = b - a
-    t = np.clip(((p - a) @ ab) / ab.dot(ab), 0, 1)
-    return np.linalg.norm(p - (a + t[:, None] * ab), axis=1)
+def solve_curl(rig, s, f, grip, d, palm, wrap=0.026):
+    """Per-joint curl angles (deg) so a finger wraps a handle at `grip` (2-D search)."""
+    B = rig.data.bones
+    names = ["%s_%02d_%s" % (f, i, s) for i in (1, 2, 3)]
+
+    def p2(p):
+        r = p - grip
+        return np.array([r.dot(-d), r.dot(palm)])
+
+    base = p2(B[names[0]].head_local)
+    vecs = [p2(B[n].tail_local) - p2(B[n].head_local) for n in names]
+
+    def rot(v, a):
+        c, sn = math.cos(a), math.sin(a)
+        return np.array([v[0] * c + v[1] * sn, -v[0] * sn + v[1] * c])
+
+    best = None
+    grid = np.radians(np.arange(0, 112, 3))
+    for a1 in grid:
+        t1 = base + rot(vecs[0], a1)
+        r1 = np.linalg.norm(t1)
+        e1 = (r1 - wrap) ** 2 + (50 * (wrap - 0.004 - r1)) ** 2 * (r1 < wrap - 0.004)
+        if best and e1 > best[0]:
+            continue
+        for a2 in grid:
+            t2 = t1 + rot(vecs[1], a1 + a2)
+            r2 = np.linalg.norm(t2)
+            e2 = e1 + (r2 - wrap) ** 2 + (50 * (wrap - 0.004 - r2)) ** 2 * (r2 < wrap - 0.004)
+            if best and e2 > best[0]:
+                continue
+            for a3 in grid[:25]:
+                t3 = t2 + rot(vecs[2], a1 + a2 + a3)
+                r3 = np.linalg.norm(t3)
+                e = e2 + (r3 - wrap) ** 2 + (50 * (wrap - 0.004 - r3)) ** 2 * (r3 < wrap - 0.004)
+                if best is None or e < best[0]:
+                    best = (e, a1, a2, a3)
+    return [math.degrees(a) for a in best[1:]]
 
 
-def skin_to_rig(obj, rig, temp=0.016, topk=3, only=None):
-    """Distance-to-bone-capsule skin weights (smooth soft-min over the 3 nearest)."""
-    co = vert_co(obj)
-    bones = [b for b in BONES if only is None or b[0] in only]
-    names = [b[0] for b in bones]
-    D = np.stack([seg_dist(co, np.array(h), np.array(t)) - r
-                  for _, h, t, _, _, r in bones], axis=1)
-    for j, nm in enumerate(names):      # keep limbs on their own side
-        if nm.endswith(".L"):
-            D[co[:, 0] < -0.01, j] += 1.0
-        elif nm.endswith(".R"):
-            D[co[:, 0] > 0.01, j] += 1.0
-    k = min(topk, len(names))
-    idx = np.argsort(D, axis=1)[:, :k]
-    d = np.take_along_axis(D, idx, axis=1)
-    w = np.exp(-(d - d[:, :1]) / temp)
-    w /= w.sum(1, keepdims=True)
-    groups = {nm: obj.vertex_groups.new(name=nm) for nm in names}
-    for kk in range(k):
-        for j, nm in enumerate(names):
-            sel = np.nonzero((idx[:, kk] == j) & (w[:, kk] > 0.01))[0]
-            g = groups[nm]
-            for vi, wv in zip(sel.tolist(), w[sel, kk].tolist()):
-                g.add([vi], wv, 'REPLACE')
-    mod = obj.modifiers.new("Armature", 'ARMATURE')
-    mod.object = rig
-    mod.use_deform_preserve_volume = True
-    obj.modifiers.move(len(obj.modifiers) - 1, 0)
-    obj.parent = rig
+def pose_grip(rig, s, frame_no=None):
+    d, across, palm, grip = hand_frame(rig, s)
+    B = rig.data.bones
+    for f in FINGERS:
+        for i, ang in enumerate(solve_curl(rig, s, f, grip, d, palm)):
+            name = "%s_%02d_%s" % (f, i + 1, s)
+            bone = B[name]
+            u = (bone.tail_local - bone.head_local).normalized()
+            axis = u.cross(perp(palm, u))           # rotates the bone towards the palm
+            local = bone.matrix_local.to_3x3().inverted() @ axis
+            pb = rig.pose.bones[name]
+            pb.rotation_quaternion = Quaternion(local.normalized(), math.radians(ang))
+            if frame_no is not None:
+                pb.keyframe_insert("rotation_quaternion", frame=frame_no)
+    # thumb: wraps over the index/middle fingers on the palm side
+    names = ["thumb_%02d_%s" % (i, s) for i in (1, 2, 3)]
+    for name, q in zip(names, solve_thumb(rig, s, d, across, palm, grip)):
+        M = B[name].matrix_local.to_3x3()
+        pb = rig.pose.bones[name]
+        pb.rotation_quaternion = (M.inverted() @ q.to_matrix() @ M).to_quaternion()
+        if frame_no is not None:
+            pb.keyframe_insert("rotation_quaternion", frame=frame_no)
 
 
-def parent_to_bone(obj, rig, bone):
-    mw = obj.matrix_world.copy()
-    obj.parent = rig
-    obj.parent_type = 'BONE'
-    obj.parent_bone = bone
-    bpy.context.view_layer.update()
-    obj.matrix_world = mw
+def solve_thumb(rig, s, d, across, palm, grip):
+    B = rig.data.bones
+    names = ["thumb_%02d_%s" % (i, s) for i in (1, 2, 3)]
+    h1 = B[names[0]].head_local
+    vec = [B[n].tail_local - B[n].head_local for n in names]
+    u = [v.normalized() for v in vec]
+    curl = [ui.cross(perp(palm, ui)).normalized() for ui in u]
+    swing = u[0].cross(perp(-across, u[0])).normalized()
+    t3_goal = grip + palm * 0.042 + d * 0.004 + across * 0.014
+    t2_goal = grip + palm * 0.034 + across * 0.036 - d * 0.012
+
+    def radial(p):
+        r = p - grip
+        return (r - r.dot(across) * across).length
+
+    best = None
+    rng = lambda a, b, st: [math.radians(x) for x in range(a, b + 1, st)]  # noqa: E731
+    for sw in rng(-30, 70, 5):
+        qs = Quaternion(swing, sw)
+        for c1 in rng(-30, 60, 5):
+            R1 = Quaternion(qs @ curl[0], c1) @ qs
+            t1 = h1 + R1 @ vec[0]
+            for c2 in rng(0, 70, 5):
+                R2 = R1 @ Quaternion(curl[1], c2)
+                t2 = t1 + R2 @ vec[1]
+                e2 = 0.5 * (t2 - t2_goal).length_squared
+                for c3 in rng(0, 70, 5):
+                    R3 = R2 @ Quaternion(curl[2], c3)
+                    t3 = t2 + R3 @ vec[2]
+                    e = e2 + (t3 - t3_goal).length_squared
+                    for p in (t1, t2, t3, (t2 + t3) / 2):
+                        if radial(p) < 0.03:
+                            e += (0.03 - radial(p)) ** 2 * 40
+                    if best is None or e < best[0]:
+                        best = (e, sw, c1, c2, c3)
+    _, sw, c1, c2, c3 = best
+    qs = Quaternion(swing, sw)
+    q1 = Quaternion(qs @ curl[0], c1) @ qs
+    return [q1, Quaternion(curl[1], c2), Quaternion(curl[2], c3)]
 
 
 # --------------------------------------------------------------------------
-# Posing: incline dumbbell press
+# Incline press pose (driven through the controls)
 # --------------------------------------------------------------------------
 INCLINE = math.radians(38)
 UP_T = V((-math.cos(INCLINE), 0, math.sin(INCLINE)))   # spine direction on the bench
 FWD_T = V((math.sin(INCLINE), 0, math.cos(INCLINE)))   # chest normal
-P_T = V((0.03, 0.0, 0.585))                             # pelvis centre on the bench
-SEAT_TOP = 0.47
+R_TORSO = frame_mat(UP_T, FWD_T) @ frame_mat(Z, -Y).transposed()   # rest -> bench rotation
+PELVIS_T = V((0.05, 0.0, 0.60))
 
 
-def solve_press(phase):
-    """Armature-space bone rotations for press phase 0 = bottom .. 1 = top.
-
-    Returns ({bone: (R 3x3, head)}, {named target points}).
-    """
-    R0 = frame_mat(UP_T, FWD_T) @ frame_mat(RU, RF).transposed()   # torso rest -> bench
-    out = {}
-
-    def place(name, R):
-        _, h, t, parent, _, _ = BONE[name]
-        if parent is None:
-            head = P_T + R0 @ (h - PR)
-        else:
-            Rp, hp = out[parent]
-            head = hp + Rp @ (h - BONE[parent][1])
-        out[name] = (R, head)
-        return head, head + R @ (t - h)
-
-    def aim(name, target_dir, ref_rest=None, ref_tgt=None, parent_R=None):
-        _, h, t, _, _, _ = BONE[name]
-        rest_dir = (t - h).normalized()
-        if ref_rest is None:          # minimal rotation from the parent's frame (hinge)
-            base = parent_R @ rest_dir
-            R = base.rotation_difference(target_dir.normalized()).to_matrix() @ parent_R
-        else:
-            R = frame_mat(target_dir, ref_tgt) @ frame_mat(rest_dir, ref_rest).transposed()
-        return place(name, R)
-
-    place("hips", R0)
-    place("spine", R0)
-    place("chest", R0)
-    aim("neck", UP_T + FWD_T * 0.05, parent_R=R0)
-    aim("head", UP_T - FWD_T * 0.08, parent_R=out["neck"][0])
-    tj = {"P": P_T, "UP": UP_T, "FWD": FWD_T, "seat_top": SEAT_TOP}
-
-    a, b = LEN["upper_arm"], LEN["forearm"] + HAND_GRIP
-    for sd, s in SIDES:
-        _, sj = place("shoulder." + sd, R0)
-        bottom = sj + V((-0.01, s * 0.225, 0.145))
-        top = sj + V((0.03, s * 0.04, 0.49))   # dumbbells just apart at lockout
-        grip = bottom.lerp(top, phase) + Y * s * 0.04 * math.sin(math.pi * phase)
-        pole = (Y * s - Z * 0.6).lerp(Y * s + FWD_T * 0.2, phase)
-        el = two_bone_ik(sj, grip, a, b, pole)
-        aim("upper_arm." + sd, el - sj, RF, -perp(pole, el - sj))
-        aim("forearm." + sd, grip - el, parent_R=out["upper_arm." + sd][0])
-        aim("hand." + sd, grip - el, RF, -Y * s)       # thumbs point to the midline
-        tj["grip." + sd] = grip
-
-        hip = out["hips"][1] + R0 @ (RJ["hip." + sd] - RJ["root"])
-        knee = hip + V((0.40, s * 0.13, -0.075)).normalized() * LEN["thigh"]
-        aim("thigh." + sd, knee - hip, RF, Z)
-        vert = knee.z - RJ["ankle." + sd].z
-        horiz = math.sqrt(max(LEN["shin"] ** 2 - vert ** 2, 0.0))
-        ankle = knee + V((0.88, s * 0.47, 0.0)).normalized() * horiz - Z * min(vert, LEN["shin"])
-        aim("shin." + sd, ankle - knee, parent_R=out["thigh." + sd][0])
-        rest_foot = RJ["toe." + sd] - RJ["ankle." + sd]
-        hlen = math.hypot(rest_foot.x, rest_foot.y)
-        aim("foot." + sd, V((hlen * 0.97, s * hlen * 0.24, rest_foot.z)), RU, Z)
-    return out, tj
+def set_pose_matrix(rig, name, M, key=None):
+    pb = rig.pose.bones[name]
+    pb.matrix = M
+    bpy.context.view_layer.update()
+    if key is not None:
+        pb.keyframe_insert("location", frame=key)
+        if pb.rotation_mode == 'QUATERNION':
+            pb.keyframe_insert("rotation_quaternion", frame=key)
 
 
-def apply_pose(rig, solved, frame_no=None):
-    def pose_mat(name, bone):
-        R, head = solved[name]
-        M = (R @ bone.matrix_local.to_3x3()).to_4x4()
-        M.translation = head
-        return M
+def rest_mat(rig, name):
+    return rig.data.bones[name].matrix_local.copy()
 
-    for pb in rig.pose.bones:
-        M = pose_mat(pb.name, pb.bone)
-        if pb.parent:
-            Mp = pose_mat(pb.parent.name, pb.parent.bone)
-            local_rest = pb.parent.bone.matrix_local.inverted() @ pb.bone.matrix_local
-            basis = local_rest.inverted() @ Mp.inverted() @ M
-        else:
-            basis = pb.bone.matrix_local.inverted() @ M
-        loc, rot, _ = basis.decompose()
-        pb.rotation_quaternion = rot
-        pb.location = loc if pb.parent is None else V()
-        if frame_no is not None:
-            pb.keyframe_insert("rotation_quaternion", frame=frame_no)
-            if pb.parent is None:
-                pb.keyframe_insert("location", frame=frame_no)
+
+def rotated(rig, name, R, head):
+    M = (R @ rest_mat(rig, name).to_3x3()).to_4x4()
+    M.translation = head
+    return M
+
+
+def posed_point(p_rest, origin_rest=None):
+    """Map a rest-pose torso point onto the bench pose (rigid torso)."""
+    return PELVIS_T + R_TORSO @ (p_rest - origin_rest)
+
+
+def pose_static(rig, key=1):
+    B = rig.data.bones
+    pel = B["pelvis"].head_local
+    set_pose_matrix(rig, "pelvis", rotated(rig, "pelvis", R_TORSO, PELVIS_T), key)
+    # chin slightly up, resting the head on the pad
+    for n, ang in (("neck_01", 4), ("head", 4)):
+        pb = rig.pose.bones[n]
+        pb.rotation_quaternion = Quaternion(V((1, 0, 0)), math.radians(ang))
+        pb.keyframe_insert("rotation_quaternion", frame=key)
+    bpy.context.view_layer.update()
+    # legs: feet flat on the floor, knees out
+    for s, sg in SIDES:
+        hip = posed_point(B["thigh_" + s].head_local, pel)
+        an_rest = B["foot_" + s].head_local
+        Lt = B["thigh_" + s].length
+        Lc = B["calf_" + s].length
+        h = hip.z - an_rest.z
+        horiz = math.sqrt(max((Lt + Lc) ** 2 * 0.86 ** 2 - h * h, 0.04))
+        ankle = hip + V((0.88, sg * 0.47, 0)).normalized() * horiz
+        ankle.z = an_rest.z
+        yaw = Matrix.Rotation(sg * math.radians(18), 3, 'Z') @ Matrix.Rotation(math.radians(90), 3, 'Z')
+        set_pose_matrix(rig, "ik_foot_" + s, rotated(rig, "ik_foot_" + s, yaw, ankle), key)
+        knee = two_bone_ik(hip, ankle, Lt, Lc, Z + X * 0.5 + Y * sg * 0.5)
+        pole_dir = (knee - (hip + ankle) / 2).normalized()
+        M = Matrix.Translation(knee + pole_dir * 0.45)
+        set_pose_matrix(rig, "pole_knee_" + s, M, key)
+        pose_grip(rig, s, key)
+
+
+def pose_arms(rig, phase, key=None):
+    """phase 0 = dumbbells at the chest, 1 = lockout."""
+    B = rig.data.bones
+    pel = B["pelvis"].head_local
+    grips = {}
+    for s, sg in SIDES:
+        sh = posed_point(B["upperarm_" + s].head_local, pel)
+        bottom = sh + V((-0.01, sg * 0.20, 0.155))
+        top = sh + V((0.03, sg * 0.085, 0.48))
+        grip = bottom.lerp(top, phase) + Y * sg * 0.035 * math.sin(math.pi * phase)
+        pole = (Y * sg - Z * 0.6).lerp(Y * sg + FWD_T * 0.2, phase)
+        d, across, palm, grip_r = hand_frame(rig, s)
+        wrist_r = B["hand_" + s].head_local
+        La, Lf = B["upperarm_" + s].length, B["lowerarm_" + s].length
+        # hand orientation: knuckles up along the forearm, thumbs to the midline,
+        # palm facing the feet; solve wrist / elbow consistently
+        fdir = Z.copy()
+        for _ in range(4):
+            Rh = frame_mat(fdir, -Y * sg) @ frame_mat(d, across).transposed()
+            wrist = grip - Rh @ (grip_r - wrist_r)
+            elbow = two_bone_ik(sh, wrist, La, Lf, pole)
+            fdir = (wrist - elbow).normalized()
+        set_pose_matrix(rig, "ik_hand_" + s, rotated(rig, "ik_hand_" + s, Rh, wrist), key)
+        pd = (elbow - (sh + wrist) / 2).normalized()
+        set_pose_matrix(rig, "pole_elbow_" + s, Matrix.Translation(elbow + pd * 0.4), key)
+        grips[s] = (grip, Rh @ across)
+    return grips
 
 
 def animate_press(rig, length=48, step=2):
-    scene = bpy.context.scene
+    pose_static(rig, key=1)
     for f in range(1, length + 2, step):
         phase = 0.5 - 0.5 * math.cos(2 * math.pi * (f - 1) / length)
-        apply_pose(rig, solve_press(phase)[0], frame_no=f)
-    if rig.animation_data and rig.animation_data.action:
-        rig.animation_data.action.name = "InclinePress"
-    scene.frame_start, scene.frame_end = 1, length
-    scene.render.fps = 24
+        pose_arms(rig, phase, key=f)
+    act = rig.animation_data.action
+    act.name = "InclinePress"
+    sc = bpy.context.scene
+    sc.frame_start, sc.frame_end = 1, length
+    sc.render.fps = 24
+
+
+def fit_bench(body):
+    """Measure the posed body so the seat and back pad touch it."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = body.evaluated_get(dg)
+    me = ev.to_mesh()
+    co = np.array([body.matrix_world @ v.co for v in me.vertices])
+    ev.to_mesh_clear()
+    P = np.array(PELVIS_T)
+    rel = co - P
+    h = rel @ np.array(UP_T)
+    f = rel @ np.array(FWD_T)
+    seat = co[(np.abs(co[:, 1]) < 0.16) & (co[:, 0] > P[0] - 0.12) & (co[:, 0] < P[0] + 0.25)
+              & (co[:, 2] < P[2])][:, 2].min()
+    back = -f[(np.abs(co[:, 1]) < 0.12) & (h > 0.12) & (h < 0.5)].min()
+    return dict(P=PELVIS_T, UP=UP_T, FWD=FWD_T, seat_top=float(seat) + 0.004, back=float(back) - 0.004)
 
 
 # --------------------------------------------------------------------------
-# Camera, lights, render settings
+# Camera, lights, render
 # --------------------------------------------------------------------------
 def look_at(obj, target):
     obj.rotation_euler = (target - obj.location).to_track_quat('-Z', 'Y').to_euler()
 
 
-def build_lights_camera(coll):
+def build_lights_camera(coll, lm, rig=None):
     def area(name, loc, target, energy, size, color=(1, 1, 1)):
         ld = bpy.data.lights.new(name, 'AREA')
         ld.energy, ld.size, ld.color = energy, size, color
         lo = bpy.data.objects.new(name, ld)
         lo.location = loc
+        lo.visible_camera = False
         look_at(lo, target)
         coll.objects.link(lo)
 
     tgt = V((0.0, 0.0, 0.7))
-    area("Key", V((2.2, -1.6, 3.2)), tgt, 420, 2.5)
+    area("Key", V((2.2, -1.6, 3.2)), tgt, 300, 2.0)
     area("Fill", V((1.0, 2.6, 1.6)), tgt, 110, 3.0, (0.92, 0.95, 1.0))
     area("Rim", V((-2.2, -0.6, 2.6)), tgt, 260, 1.5)
-    area("Top", V((0.0, 0.0, 4.0)), tgt, 120, 4.0)
+    area("Top", V((0.0, 0.0, 4.0)), tgt, 70, 4.0)
+    if CAM_VIEW.startswith("a"):          # raking light for the rest-pose anatomy views
+        area("RestFront", V((1.6, -3.0, 2.6)), V((0, 0, 1)), 450, 1.5)
 
     cd = bpy.data.cameras.new("Camera")
     cd.lens = 50
     cam = bpy.data.objects.new("Camera", cd)
+    hl = lm.head("hand_l")
     views = {
-        "hero": (V((2.55, -2.35, 1.95)), V((0.02, 0.0, 0.72))),
-        "front": (V((3.0, 0.0, 1.6)), V((-0.1, 0.0, 0.8))),
-        "chest": (V((1.5, -0.5, 1.55)), V((-0.2, 0.0, 0.85))),
-        "side": (V((0.1, -3.6, 0.9)), V((0.0, 0.0, 0.7))),
-        "rest": (V((0.6, -4.2, 1.1)), V((0.0, 0.0, 0.92))),
-        "torso": (V((0.35, -1.25, 1.35)), V((0.0, 0.0, 1.25))),
-        "legs": (V((0.4, -1.8, 0.6)), V((0.0, 0.0, 0.5))),
-        "head": (V((0.25, -0.75, 1.7)), RJ["head"] - V((0, 0, 0.02))),
-        "fist": (RJ["wrist.L"] + V((0.25, -0.3, 0.02)), RJ["wrist.L"] + V((0.02, 0, -0.06))),
-        "restback": (V((-0.6, 4.2, 1.1)), V((0.0, 0.0, 0.92))),
-        "hand": (V((0.75, -0.75, 1.0)), RJ["wrist.L"] + V((0, 0, -0.07))),
+        "hero": (V((2.55, -2.35, 1.95)), V((0.02, 0.0, 0.72)), 50),
+        "front": (V((3.0, 0.0, 1.6)), V((-0.1, 0.0, 0.8)), 50),
+        "chest": (V((1.5, -0.5, 1.55)), V((-0.2, 0.0, 0.85)), 50),
+        "side": (V((0.1, -3.6, 0.9)), V((0.0, 0.0, 0.7)), 50),
+        "grip": (V((0.75, -0.95, 1.55)), V((-0.15, 0.26, 1.12)), 70),
+        "afront": (V((0.0, -4.5, 0.95)), V((0.0, 0.0, 0.92)), 85),
+        "aside": (V((4.5, 0.0, 0.95)), V((0.0, 0.0, 0.92)), 85),
+        "aback": (V((0.0, 4.5, 0.95)), V((0.0, 0.0, 0.92)), 85),
+        "atorso": (V((0.4, -1.6, 1.35)), V((0.0, 0.0, 1.25)), 70),
+        "ahand": (hl + V((0.25, -0.45, 0.05)), hl + V((0.03, -0.03, -0.06)), 60),
     }
-    cam.location, t = views.get(CAM_VIEW, views["hero"])
+    if rig is not None and DO_POSE:
+        for s, off in (("l", V((0.30, 0.30, 0.10))), ("r", V((0.30, -0.30, 0.10)))):
+            h = rig.matrix_world @ rig.pose.bones["hand_" + s].tail
+            views["grip" + s] = (h + off, h + V((0, 0, -0.02)), 50)
+            views["grip%sb" % s] = (h + V((-0.25, off.y, 0.25)), h, 50)
+    cam.location, t, cd.lens = views.get(CAM_VIEW, views["hero"])
     look_at(cam, t)
     coll.objects.link(cam)
     bpy.context.scene.camera = cam
@@ -998,6 +1232,7 @@ def setup_render(path):
     sc.render.image_settings.file_format = 'PNG'
     sc.view_settings.view_transform = 'AgX'
     sc.view_settings.look = 'AgX - Medium High Contrast'
+    sc.view_settings.exposure = -0.35
 
 
 # --------------------------------------------------------------------------
@@ -1009,6 +1244,7 @@ def main():
     c_char = new_collection("Character")
     c_props = new_collection("Props")
     c_studio = new_collection("Studio")
+    c_wgt = new_collection("Widgets")
 
     m_skin = skin_material()
     m_shorts = principled("Shorts", (0.012, 0.012, 0.014), rough=0.75, sheen=0.4)
@@ -1022,39 +1258,56 @@ def main():
     m_knurl = principled("Knurl", (0.7, 0.7, 0.72), rough=0.35, metal=1.0)
     m_floor = principled("Backdrop", (0.66, 0.72, 0.80), rough=0.85)
 
-    # --- character (rest pose)
-    body = build_body()
-    retopo(body, 60000)
+    # --- body + skeleton (rest pose)
+    mh = MakeHuman()
+    bones, order = load_rig_spec(mh)
+    widgets = make_widgets(c_wgt)
+    rig = link(build_rig(bones, order, widgets), c_char)
+
+    body = link(mh.mesh_object("GymCharacter", ["body"]), c_char)
     body.data.materials.append(m_skin)
-    paint_heat(body)
-    link(body, c_char)
-    shorts = link(build_shorts(body, m_shorts), c_char)
-    shoes = {sd: link(build_shoe(sd, s, m_shoe, m_sole), c_char) for sd, s in SIDES}
+    assign_weights(body, rig)
+    # one subdivision level baked in (weights + UVs are interpolated) for muscle detail
+    sub = body.modifiers.new("Bake", 'SUBSURF')
+    sub.levels = 1
+    body.modifiers.move(1, 0)
+    set_active(body)
+    bpy.ops.object.modifier_apply(modifier="Bake")
+    lm = Landmarks(bones, vert_co(body))
+    sculpt_definition(body, lm)
+    paint_heat(body, lm)
+    sub = body.modifiers.new("Subdivision", 'SUBSURF')
+    sub.levels, sub.render_levels = 0, 1
+    body.modifiers["Armature"].use_deform_preserve_volume = True
 
-    rig = link(build_rig(), c_char)
-    skin_to_rig(body, rig)
-    skin_to_rig(shorts, rig, only={"hips", "spine", "thigh.L", "thigh.R"})
-    for o in (body, shorts):
-        sub = o.modifiers.new("Subdivision", 'SUBSURF')
-        sub.levels, sub.render_levels = (0 if o is body else 1), 1
-    for sd, s in SIDES:
-        parent_to_bone(shoes[sd], rig, "foot." + sd)
-        _y, t, _m, grip = hand_frame(sd, s)
-        db = link(build_dumbbell("Dumbbell." + sd, grip, t, (m_plate, m_chrome, m_knurl)), c_props)
-        parent_to_bone(db, rig, "hand." + sd)
+    eyes = link(mh.mesh_object("Eyes", ["helper-l-eye", "helper-r-eye"]), c_char)
+    eyes.data.materials.append(m_skin)
+    assign_weights(eyes, rig)
+    eyes.modifiers.new("Subdivision", 'SUBSURF').levels = 2
+    link(build_shorts(mh, bones, rig, m_shorts), c_char)
+    for o in build_shoes(mh, bones, rig, m_shoe, m_sole):
+        link(o, c_char)
 
-    # --- pose / animate on the bench
+    # --- dumbbells in the (rest) hands
+    for s, sg in SIDES:
+        d, across, palm, grip = hand_frame(rig, s)
+        db = link(build_dumbbell("Dumbbell_" + s, grip, across, (m_plate, m_chrome, m_knurl)), c_props)
+        parent_to_bone(db, rig, "hand_" + s)
+
     if DO_POSE:
         animate_press(rig)
+        scene.frame_set(1)
+        link(build_bench(fit_bench(body), (m_pad, m_frame, m_rubber)), c_props)
         scene.frame_set(FRAME)
-        link(build_bench(solve_press(0.0)[1], (m_pad, m_frame, m_rubber)), c_props)
     else:
-        for o in list(c_props.objects):
+        for o in c_props.objects:
             o.hide_render = o.hide_viewport = True
 
-    link(build_studio(m_floor), c_studio)
-    build_lights_camera(c_studio)
-    print("Body: %d verts, %d faces" % (len(body.data.vertices), len(body.data.polygons)))
+    if not CAM_VIEW.startswith("a"):
+        link(build_studio(m_floor), c_studio)
+    build_lights_camera(c_studio, lm, rig)
+    print("Body: %d verts, %d faces, %d bones" % (len(body.data.vertices), len(body.data.polygons),
+                                                   len(rig.data.bones)))
 
     if DO_SAVE:
         path = os.path.join(BASE_DIR, "gym_character.blend")
@@ -1062,8 +1315,8 @@ def main():
         print("Saved", path)
     if DO_FBX:
         path = os.path.join(BASE_DIR, "gym_character.fbx")
-        for o in bpy.context.view_layer.objects:
-            o.select_set(o.name in c_char.objects or o.name.startswith("Dumbbell"))
+        for o in bpy.context.scene.objects:
+            o.select_set(o.name in c_char.objects or o.name.startswith(("Dumbbell", "Sole")))
         bpy.ops.export_scene.fbx(filepath=path, use_selection=True, bake_anim=True,
                                  add_leaf_bones=False, mesh_smooth_type='FACE',
                                  apply_scale_options='FBX_SCALE_ALL')

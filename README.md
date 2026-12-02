@@ -5,27 +5,47 @@ Karakter manekin anatomi bergaya ilustrasi aplikasi fitness: incline dumbbell pr
 | Bawah (frame 1) | Atas (frame 25) |
 |---|---|
 | ![bottom](renders/incline_press_hero_f1.png) | ![top](renders/incline_press_hero_f25.png) |
+| ![chest](renders/incline_press_chest_f1.png) | ![rest](renders/incline_press_afront_f1.png) |
 
 ## File
 
 | File | Isi |
 |---|---|
-| `gym_character.blend` | Scene siap pakai: karakter + rig + animasi, bench, dumbbell, studio, kamera |
-| `gym_character.fbx` | Karakter + rig + animasi untuk Unity / Unreal / engine lain |
-| `gym_character.py` | Script generator (semua dibuat secara prosedural, bisa diubah dan dijalankan ulang) |
+| `gym_character.blend` | Scene siap pakai: karakter, rig IK, animasi, bench, dumbbell, studio, kamera |
+| `gym_character.fbx` | Karakter, rig dan animasi (baked) untuk Unity, Unreal atau Mixamo |
+| `gym_character.py` | Script generator. Semua dibuat ulang dari aset di `assets/makehuman` |
+| `assets/makehuman/` | Base mesh, target bentuk tubuh, rig dan skin weight MakeHuman (CC0) |
 
-## Siap dianimasikan
+## Anatomi
 
-- **Rest pose A-pose:** body di-sculpt dalam posisi berdiri netral. Posisi di bench sepenuhnya hasil pose rig, jadi karakter yang sama bisa dipakai untuk gerakan gym apa pun (squat, deadlift, curl, dll).
-- **Topologi quad:** 45k quad simetris (QuadriFlow) + modifier Subdivision. Deform-nya bersih.
-- **Rig `Rig`:** 19 deform bone: `hips, spine, chest, neck, head`, lalu `shoulder / upper_arm / forearm / hand` dan `thigh / shin / foot` untuk `.L/.R`.
-  - Penamaan `.L/.R` membuat Blender **X-Mirror** dan **Copy/Paste Pose Flipped** langsung bisa dipakai.
-  - Bone roll seragam: sumbu Z mengarah ke depan tubuh, jadi tekuk siku/lutut = rotasi pada sumbu X lokal.
-  - Skin weight otomatis, dengan Armature modifier *Preserve Volume*.
-- **Props:** dumbbell di-parent ke bone `hand`, sepatu ke bone `foot`.
-- **Animasi `InclinePress`:** loop 48 frame @24fps. Lintasan tangan dihitung dengan IK, siku keluar ke samping.
+- **Base mesh:** MakeHuman (CC0) dengan proporsi manusia yang benar. Tangan punya lima jari lengkap dengan ruas dan kuku, kaki punya jari kaki, dan topologinya quad bersih.
+- **Bentuk tubuh:** dibentuk dengan target MakeHuman menjadi pria muda atletis (male, max muscle, low fat, ideal proportions), ditambah target pectoral, lats, V-taper dan stomach tone.
+- **Definisi otot:** di-sculpt di atasnya lewat script, meliputi:
+  - batas bawah dada, garis delto-pectoral dan klavikula
+  - six-pack (linea alba dan tendinous lines), serratus, obliques dan V-line
+  - tiga kepala deltoid, biceps/triceps dan brachioradialis
+  - quads (teardrop VMO, garis sartorius) dan gastrocnemius
+  - alur tulang belakang
 
-## Membuat ulang / mengubah
+## Rig
+
+- **61 bone.** 53 di antaranya bone deform bergaya game engine/UE:
+  - torso: `pelvis`, `spine_01..03`, `neck_01`, `head`
+  - lengan: `clavicle`, `upperarm`, `lowerarm`, `hand`
+  - jari: `thumb`, `index`, `middle`, `ring`, `pinky`, masing-masing `_01..03`
+  - kaki: `thigh`, `calf`, `foot`, `ball`
+  - semuanya punya versi `_l` dan `_r`
+- **Kontrol IK:**
+  - `ik_hand_l/r` dengan `pole_elbow_l/r`
+  - `ik_foot_l/r` dengan `pole_knee_l/r`
+  - Pole angle sudah dikalibrasi supaya rest pose tidak bergeser.
+- **IK/FK switch:** custom property `ik_arm_l`, `ik_arm_r`, `ik_leg_l`, `ik_leg_r` di objek **Rig** (panel Object Properties, Custom Properties). Nilai 1 berarti IK, 0 berarti FK.
+- **Bone collections:** Controls, Torso, Arms, Fingers, Legs. Kontrol memakai custom shape (ring dan sphere).
+- **Skin weight:** dari MakeHuman, plus Preserve Volume.
+- **Grip:** genggaman dumbbell dipose dengan tulang jari. Sudut tiap ruas dihitung supaya jari melingkari handle tanpa menembus.
+- **Animasi `InclinePress`:** loop 48 frame @24fps, di-key pada kontrol IK. Frame 1 posisi bawah, frame 25 lockout.
+
+## Membuat ulang
 
 Di Blender: buka workspace **Scripting**, buka `gym_character.py`, lalu klik **Run Script**.
 
@@ -35,11 +55,16 @@ Dari command line:
 blender --background --python gym_character.py -- --save --fbx --render
 ```
 
-Flag yang tersedia: `--render`, `--save`, `--fbx`, `--view hero|front|side|chest|rest|head|fist`, `--frame N`, `--samples N`, `--res WxH`, `--no-pose` (tetap di A-pose), `--fast` (lewati retopologi untuk preview cepat).
+Flag yang tersedia: `--render`, `--save`, `--fbx`, `--view hero|front|side|chest|gripl|afront|aside|aback|atorso|ahand`, `--frame N`, `--samples N`, `--res WxH`, `--no-pose` (rest pose).
 
 Parameter yang mudah diubah di script:
 
-- **Proporsi:** `LEN` dan joint di `RJ`
-- **Bentuk otot:** `build_body()`, satu baris per otot
-- **Otot yang disorot:** `heat_sources()`
-- **Gerakan:** `solve_press()`, posisi tangan `bottom` / `top`
+- **Bentuk tubuh:** `BODY_TARGETS`
+- **Kekuatan definisi otot:** `DEFINITION`
+- **Detail otot:** `sculpt_definition()`
+- **Otot yang disorot:** `paint_heat()`
+- **Gerakan:** `pose_static()` dan `pose_arms()`
+
+## Lisensi aset
+
+Base mesh, target, rig dan weights berasal dari [MakeHuman / MPFB](https://github.com/makehumancommunity/mpfb2) dan dirilis di bawah **CC0 1.0** (lihat `assets/makehuman/LICENSE.ASSETS.md`).
