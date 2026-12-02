@@ -82,7 +82,7 @@ V = Vector
 X, Y, Z = V((1, 0, 0)), V((0, 1, 0)), V((0, 0, 1))
 SIDES = (("l", 1), ("r", -1))
 SOLE = 0.028          # shoe sole thickness: the bare feet stand this high
-DEFINITION = 1.8      # muscle-definition strength multiplier
+DEFINITION = 2.2      # muscle-definition strength multiplier
 
 # --------------------------------------------------------------------------
 # Math helpers
@@ -202,21 +202,41 @@ def skin_material():
 # MakeHuman base mesh
 # --------------------------------------------------------------------------
 BODY_TARGETS = [
+    # macro: young male, max muscle, average weight (mass) and ideal proportions
     ("caucasian-male-young", 1 / 3), ("african-male-young", 1 / 3), ("asian-male-young", 1 / 3),
-    ("universal-male-young-maxmuscle-averageweight", 0.6),
-    ("universal-male-young-maxmuscle-minweight", 0.4),
-    ("male-young-maxmuscle-averageweight-idealproportions", 0.6),
-    ("male-young-maxmuscle-minweight-idealproportions", 0.4),
-    ("male-young-maxmuscle-averageweight-maxheight", 0.03),
-    ("torso-muscle-pectoral-incr", 0.7),
-    ("torso-muscle-dorsi-incr", 0.6),
-    ("torso-vshape-incr", 0.6),
-    ("torso-scale-horiz-incr", 0.15),
-    ("stomach-tone-incr", 0.8),
-    ("stomach-pregnant-decr", 0.3),
-    ("neck-scale-horiz-incr", 0.35),
-    ("hip-scale-horiz-decr", 0.2),
-    ("buttocks-volume-decr", 0.15),
+    ("universal-male-young-maxmuscle-averageweight", 0.85),
+    ("universal-male-young-maxmuscle-minweight", 0.15),
+    ("male-young-maxmuscle-averageweight-idealproportions", 1.0),
+    ("male-young-maxmuscle-averageweight-maxheight", 0.05),
+    # torso: big chest + lats, V-taper, tight waist
+    ("torso-muscle-pectoral-incr", 1.0),
+    ("torso-muscle-dorsi-incr", 0.85),
+    ("torso-vshape-incr", 1.0),
+    ("measure-shoulder-dist-incr", 0.35),
+    ("measure-bust-circ-incr", 0.5),
+    ("torso-scale-depth-incr", 0.15),
+    ("measure-waist-circ-decr", 0.55),
+    ("measure-hips-circ-decr", 0.35),
+    ("stomach-tone-incr", 1.0),
+    ("stomach-pregnant-decr", 0.4),
+    ("buttocks-volume-decr", 0.1),
+    # neck / traps
+    ("measure-neck-circ-incr", 0.7),
+    ("neck-scale-horiz-incr", 0.3),
+    # arms: delts, biceps/triceps, forearms
+    ("l-upperarm-shoulder-muscle-incr", 1.0), ("r-upperarm-shoulder-muscle-incr", 1.0),
+    ("l-upperarm-muscle-incr", 1.0), ("r-upperarm-muscle-incr", 1.0),
+    ("measure-upperarm-circ-incr", 0.5),
+    ("l-lowerarm-muscle-incr", 0.9), ("r-lowerarm-muscle-incr", 0.9),
+    ("l-upperarm-fat-decr", 0.6), ("r-upperarm-fat-decr", 0.6),
+    ("l-lowerarm-fat-decr", 0.5), ("r-lowerarm-fat-decr", 0.5),
+    # legs: quads, hamstrings, calves
+    ("l-upperleg-muscle-incr", 1.0), ("r-upperleg-muscle-incr", 1.0),
+    ("measure-thigh-circ-incr", 0.4),
+    ("l-lowerleg-muscle-incr", 0.9), ("r-lowerleg-muscle-incr", 0.9),
+    ("measure-calf-circ-incr", 0.35),
+    ("l-upperleg-fat-decr", 0.6), ("r-upperleg-fat-decr", 0.6),
+    ("l-lowerleg-fat-decr", 0.5), ("r-lowerleg-fat-decr", 0.5),
 ]
 
 
